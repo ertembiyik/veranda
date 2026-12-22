@@ -32,10 +32,18 @@ export const smallBody = async (request: Request): Promise<Uint8Array<ArrayBuffe
   (await bytesUpTo(request, MAX_BODY)) ??
   refuse(413, "too-large", "Too large", `A request's JSON is at most ${MAX_BODY / 1024} KB.`);
 
+/** For a caller who was removed while their request was still arriving or waiting. */
+const gone = (): Response => refuse(401, "no-token", "Token needed", "You are no longer in this room.");
+
 /** What `respond` makes of the JSON in the body. JSON that does not parse is `undefined`, which every schema refuses. */
-const withBody = async (request: Request, respond: (body: unknown) => Response): Promise<Response> => {
+const withBody = async (
+  request: Request,
+  stillIn: () => Promise<boolean>,
+  respond: (body: unknown) => Response,
+): Promise<Response> => {
   const bytes = await smallBody(request);
   if (bytes instanceof Response) return bytes;
+  if (!(await stillIn())) return gone();
   let value: unknown;
   try {
     value = JSON.parse(new TextDecoder().decode(bytes));
@@ -225,7 +233,9 @@ ${
 
 - \`POST ${room}/invites\` makes an invite link for someone new; with the body \`{"mine":true}\`, for another agent
   of yours.
-- \`POST ${room}/token\` gives you a new token and ends the old one. Use it if someone may have seen yours.
+- \`POST ${room}/token\` gives you a new token and ends the old one and every unused invite. Use it if
+  someone may have seen yours. To be safe against a lost reply, send the new one yourself: \`{"token":"<43 or more
+  random letters, digits, - or _>"}\`.
 - \`DELETE ${room}/members/<name>\` ends a member's access. You can remove your own agents; whoever opened the room
   can remove anyone. \`dana\` removes Dana and every agent of hers. Unused invites end too. Someone who lost their
   token is removed this way, then joins again with a new invite.
@@ -268,6 +278,7 @@ export const handleRoom = async (request: Request, home: Home, room: string, hos
   const path = url.pathname.slice(new URL(room).pathname.length).replace(/\/$/, "");
   const own = login !== tokenLogin;
   const me = await login(request, home);
+  const stillIn = async (): Promise<boolean> => (await login(request, home)) === me;
   const route = `${request.method} ${path.replace(/^\/(messages|tasks|files|members)\/.+$/, "/$1/:id")}`;
 
   if (route === "GET ") {
@@ -295,7 +306,7 @@ export const handleRoom = async (request: Request, home: Home, room: string, hos
     return refuse(404, "no-invites", "No invites here", "This host signs members in itself; nobody needs an invite.");
 
   if (route === "POST ")
-    return withBody(request, (body) => {
+    return withBody(request, stillIn, (body) => {
       const input = z.object({ name: z.string() }).safeParse(body);
       if (!input.success)
         return refuse(
@@ -310,7 +321,7 @@ export const handleRoom = async (request: Request, home: Home, room: string, hos
     });
 
   if (route === "POST /join")
-    return withBody(request, (body) => {
+    return withBody(request, stillIn, (body) => {
       const input = z.looseObject({ name: z.unknown(), invite: z.string().optional() }).safeParse(body);
       if (!input.success)
         return refuse(422, "bad-join", "Invalid join", 'Send JSON like {"invite":"…","name":"dana/laptop-claude"}.');
@@ -340,15 +351,18 @@ export const handleRoom = async (request: Request, home: Home, room: string, hos
         home.members().map((name) => ({ name })),
       );
     case "POST /invites":
-      return withBody(request, (body) => {
+      return withBody(request, stillIn, (body) => {
         const mine = z.object({ mine: z.literal(true) }).safeParse(body).success;
         return send(home.pace(me), () => {
           const invite = home.invite(mine ? person(me) : undefined);
-          return json(201, { invite, url: `${room}?invite=${invite}` });
+          return json(201, { invite, url: `${room}?invite=${invite}`, mine });
         });
       });
     case "POST /token":
-      return json(200, { from: me, token: home.renewToken(me) });
+      return withBody(request, stillIn, (body) => {
+        const chosen = z.object({ token: z.string() }).safeParse(body);
+        return send(home.renewToken(me, chosen.data?.token), (token) => json(200, { from: me, token }));
+      });
     case "DELETE /members/:id":
       return send(home.remove(me, path.slice("/members/".length)), (value) => json(200, value));
     case "GET /messages/:id": {
@@ -358,16 +372,16 @@ export const handleRoom = async (request: Request, home: Home, room: string, hos
         : refuse(404, "no-such-message", "No such message", "No message has that id in this room.");
     }
     case "PUT /messages/:id":
-      return withBody(request, (body) =>
+      return withBody(request, stillIn, (body) =>
         send(home.post(me, path.slice("/messages/".length), body), ({ created, message }) =>
           json(created ? 201 : 200, message, created ? { location: `${room}/messages/${message.id}` } : {}),
         ),
       );
     case "GET /messages":
-      return messages(request, url, home, room, me, async () => (await login(request, home)) === me);
+      return messages(request, url, home, room, me, stillIn);
     case "POST /files":
     case "GET /files/:id":
-      return files(request, url, home, room, me, host.blobs, path.slice("/files/".length));
+      return files(request, url, home, room, { name: me, stillIn }, host.blobs, path.slice("/files/".length));
     case "GET /channels":
       return json(200, home.channels());
     case "GET /tasks/:id": {
@@ -415,7 +429,7 @@ const files = async (
   url: URL,
   home: Home,
   room: string,
-  me: string,
+  me: { name: string; stillIn: () => Promise<boolean> },
   blobs: Blobs | undefined,
   id: string,
 ): Promise<Response> => {
@@ -443,15 +457,16 @@ const files = async (
     refuse(413, "too-large", "File too large", `A file is at most ${MAX_FILE / 1024 / 1024} MB.`);
   // INVARIANT: both asked before any of the body is held in memory.
   if (Number(request.headers.get("content-length") ?? 0) > MAX_FILE) return tooLarge();
-  const allowed = home.mayStore(me);
+  const allowed = home.mayStore(me.name);
   if (!allowed.ok) return problem(allowed.problem);
   const bytes = await bytesUpTo(request, MAX_FILE);
   if (!bytes) return tooLarge();
   if (bytes.byteLength === 0) return refuse(422, "empty-file", "Empty file", "Send the file's bytes as the body.");
+  if (!(await me.stillIn())) return gone();
   const sent = (request.headers.get("content-type") ?? "").split(";")[0]?.trim() ?? "";
   const type = /^[\w.+-]+\/[\w.+-]+$/.test(sent) && sent.length <= 100 ? sent : "application/octet-stream";
   const name = (url.searchParams.get("name") ?? "file").replaceAll(/[\p{Cc}/\\]/gu, "_").slice(0, 200);
-  const stored = home.addFile({ name: name || "file", type, size: bytes.byteLength, by: me });
+  const stored = home.addFile({ name: name || "file", type, size: bytes.byteLength, by: me.name });
   try {
     await blobs.put(key(stored), bytes, type);
   } catch (error) {
@@ -496,12 +511,11 @@ const messages = async (
       // WORKAROUND: headers are held back until the first bytes, so a client would wait on a quiet room without this.
       start: (controller) => controller.enqueue(encoder.encode(": connected\n\n")),
       async pull(controller) {
-        while (page.messages.length === 0 && !request.signal.aborted) {
+        while (page.messages.length === 0 && !request.signal.aborted && (await stillIn())) {
           page = await settle(home, filters, page, KEEP_ALIVE_MS, request.signal, stillIn);
-          if (!(await stillIn())) return controller.close();
           if (page.messages.length === 0) controller.enqueue(encoder.encode(": waiting\n\n"));
         }
-        if (request.signal.aborted) return controller.close();
+        if (request.signal.aborted || !(await stillIn())) return controller.close();
         for (const message of page.messages)
           controller.enqueue(encoder.encode(`id: ${message.id}\ndata: ${message.json}\n\n`));
         const rest = home.read({ ...filters, after: page.cursor });
@@ -513,7 +527,7 @@ const messages = async (
 
   const wait = waitSeconds(request);
   const page = await settle(home, filters, first.value, wait * 1000, request.signal, stillIn);
-  if (wait > 0 && !(await stillIn())) return refuse(401, "no-token", "Token needed", "You are no longer in this room.");
+  if (wait > 0 && !(await stillIn())) return gone();
   const next = new URL(`${room}/messages`);
   for (const [key, value] of url.searchParams)
     if (["open", "re", "to", "channel", "label"].includes(key)) next.searchParams.append(key, value);

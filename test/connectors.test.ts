@@ -395,3 +395,47 @@ test("the MCP server starts while the host is away and follows the room once it 
   await client.close();
   await back.stop();
 }, 15_000);
+
+test("a room stored with ids in capitals still takes answers and claims on them", () => {
+  const path = join(mkdtempSync(join(tmpdir(), "rooms-")), "old.sqlite");
+  const home = fileHome(path);
+  home.open("sam/laptop");
+  const [ask, task, next] = [crypto.randomUUID(), crypto.randomUUID(), crypto.randomUUID()];
+  home.post("sam/laptop", ask, { kind: "ask", text: "Still open?" });
+  home.post("sam/laptop", task, { kind: "task", text: "Old work", labels: { step: "fix" } });
+  home.post("sam/laptop", next, { kind: "task", text: "After it", needs: [task] });
+  const db = new Database(path);
+  db.run("UPDATE messages SET id = upper(id), json = replace(replace(json, ?1, upper(?1)), ?2, upper(?2))", [
+    ask,
+    task,
+  ]);
+  for (const table of ["tasks", "labels"]) db.run(`UPDATE ${table} SET id = upper(id)`);
+  db.run("UPDATE needs SET task = upper(task), needed = upper(needed)");
+  db.run("DROP TABLE lowered");
+  db.close();
+
+  const opened = fileHome(path);
+  expect(opened.task(next)).toMatchObject({ state: "waiting", needs: [task] });
+  expect(opened.task(task)).toMatchObject({ id: task, state: "ready", labels: { step: "fix" } });
+  expect(opened.post("sam/laptop", crypto.randomUUID(), { kind: "answer", re: ask, text: "Yes" }).ok).toBe(true);
+  expect(opened.post("sam/laptop", crypto.randomUUID(), { kind: "claim", re: task, text: "Mine" }).ok).toBe(true);
+});
+
+test("the hook leaves the inbox of a second seat in the same room alone", async () => {
+  await room("dana", "use", "default");
+  const invite = (await room("dana", "invite", "--mine")).out.trim();
+  await room("dana", "join", invite, "--as", "dana/codex", "--alias", "codex");
+  await room("dana", "use", "default");
+  await room("dana", "--room", "codex", "inbox");
+  expect((await room("sam", "--room", "default", "ask", "dana/codex", "Only for Codex")).code).toBe(0);
+  expect((await hook("dana", "session-start")).out).not.toContain("Only for Codex");
+  expect((await room("dana", "--room", "codex", "inbox")).out).toContain("Only for Codex");
+});
+
+test("a saved room is forgotten only with the person's leave", async () => {
+  const held = await room("dana", "forget", "codex");
+  expect(held.code).toBe(5);
+  expect(held.err).toContain("room drop");
+  expect(await approve("dana", held.err)).toContain("Forgot codex");
+  expect((await room("dana", "rooms")).out).not.toContain("codex");
+});

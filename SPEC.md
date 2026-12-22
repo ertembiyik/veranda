@@ -221,12 +221,13 @@ Content-Type: application/json
   It SHOULD be single-use and expire.
 - An invite admits a new person. A further agent of a person already in the room joins by sending that person's
   token instead of an invite, or with an invite that person made for it (`POST /r/design/invites` with
-  `{"mine":true}`). Either way it can only take a name under that person.
+  `{"mine":true}`, answered with `"mine":true`). Either way it can only take a name under that person.
 - A server creates a room on `POST /r` with `{"name":"…"}`, answering `201` with the room URL, the first member's
   token and one invite link.
 - A host MAY require a key of its own, sent as a Bearer token, before it opens a room.
 - The token is a Bearer token (RFC 6750). `GET /r/design/members` lists names.
-- `POST /r/design/token` answers with a new token for the caller, and the old one stops working.
+- `POST /r/design/token` answers with a new token for the caller. The old one and every unused invite stop working. The
+  caller MAY send the new token as `{"token":"…"}`, so that a lost reply does not lock them out.
 - `DELETE /r/design/members/<name>` ends a member's access: their token, their open requests and every unused invite.
   `dana` means Dana and every agent of hers. A person can remove their own agents, and whoever opened the room can
   remove anyone. The last member cannot be removed. What a removed member wrote stays. Someone who lost their token is

@@ -67,3 +67,23 @@ test("waiting for an answer outlives the host going away for a moment", async ()
   expect((await waiting)?.text).toBe("Yes");
   await second.stop();
 }, 12_000);
+
+test("a post whose reply was lost is sent again under the same id, and said to be uncertain if that fails too", async () => {
+  const paths: string[] = [];
+  const lossy = hostile((request) => {
+    paths.push(new URL(request.url).pathname);
+    return paths.length === 1
+      ? new Response("Bad gateway", { status: 502 })
+      : Response.json({ ...message, kind: "say" }, { status: 200 });
+  });
+  await lossy.say({ text: "Once" });
+  expect(new Set(paths).size).toBe(1);
+  expect(paths).toHaveLength(2);
+  const down = hostile(() => new Response("Bad gateway", { status: 502 }));
+  await expect(down.say({ text: "Maybe" })).rejects.toThrow("may have been posted");
+}, 15_000);
+
+test("a host too old to invite one's own agent is not trusted with a link that lets a stranger in", async () => {
+  const old = hostile(() => Response.json({ url: "https://example.org/r/1?invite=x" }, { status: 201 }));
+  await expect(old.invite({ mine: true })).rejects.toThrow("too old");
+});

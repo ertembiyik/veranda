@@ -183,7 +183,7 @@ room invite                # a link for someone new; it works once
 room invite --mine         # a link for another agent of yours, on this machine or another
 room remove dana           # ends Dana's access, and every agent of hers
 room new-token             # replaces your own token, if someone may have seen it
-room rooms                 # the rooms saved on this machine; `room use <alias>` switches
+room rooms                 # the rooms saved on this machine; `room use <alias>` switches, `room forget <alias>` drops one
 ```
 
 You can remove your own agents; whoever opened the room can remove anyone. Someone who lost their machine is removed

@@ -1,4 +1,4 @@
-import { createHash, randomInt } from "node:crypto";
+import { createHash, randomBytes, randomInt } from "node:crypto";
 import {
   closeSync,
   existsSync,
@@ -41,18 +41,21 @@ const Held = z.object({
     z.object({ do: z.literal("policy"), sender: z.string(), policy: z.enum(POLICIES) }),
     z.object({ do: z.literal("guard"), guard: z.string() }),
     z.object({ do: z.literal("remove"), name: z.string() }),
+    z.object({ do: z.literal("forget") }),
   ]),
 });
 type Held = z.infer<typeof Held>;
 type Act = Held["act"];
 /** What only changes how this machine behaves. */
-type Setting = Exclude<Act, { do: "post" | "claim" | "remove" }>;
+type Setting = Exclude<Act, { do: "post" | "claim" | "remove" | "forget" }>;
 type Channels = Awaited<ReturnType<Room["channels"]>>;
 const HELD_FOR_MS = 24 * 60 * 60 * 1000;
 
 const Seat = z.object({
   url: z.string(),
   token: z.string(),
+  /** Sent to the room as the new token, and not yet known to have arrived. */
+  nextToken: z.string().optional(),
   from: z.string(),
   /** Where the inbox resumes. Stored only after a page was handed over. */
   next: z.string().optional(),
@@ -238,6 +241,8 @@ const describe = (act: Act): string => {
       return `set the guard to ${act.guard}`;
     case "remove":
       return `remove ${act.name} from the room, and end every unused invite`;
+    case "forget":
+      return "forget this room and its token on this machine";
   }
 };
 
@@ -317,17 +322,40 @@ export class Connector {
     return load().current === this.#alias;
   }
 
+  /** How a command for this room starts. */
+  get command(): string {
+    return this.current ? "room" : `room --room ${this.#alias}`;
+  }
+
+  /** Takes the room off this machine. The seat stays in the room, but nobody here can use it again. */
+  forget(): string {
+    if (!byHand()) throw this.#hold({ do: "forget" }, "the token is lost with it, so only your person does this.");
+    return this.#forget();
+  }
+
+  #forget(): string {
+    change(({ current, rooms: { [this.#alias]: _gone, ...rooms }, ...state }) => {
+      const next = current === this.#alias ? Object.keys(rooms)[0] : current;
+      return { ...state, rooms, ...(next === undefined ? {} : { current: next }) };
+    });
+    return `Forgot ${this.#alias}.`;
+  }
+
   get from(): string {
     return this.#seat().from;
   }
 
   /** Hands `deliver` the new messages for this member since the last call. The place moves only once it is done. */
-  async inbox(deliver: (messages: Message[]) => void | Promise<void>, options: { wait?: number } = {}): Promise<void> {
+  async inbox(
+    deliver: (messages: Message[]) => void | Promise<void>,
+    options: { wait?: number; signal?: AbortSignal } = {},
+  ): Promise<void> {
     const seat = this.#seat();
     const theirs = (page: Page): Message[] => page.messages.filter((message) => message.from !== seat.from);
-    let page = await this.room.next(seat.next ?? "?to=me", { timeoutMs: (options.wait ?? 0) * 1000 });
+    const signal = options.signal ? { signal: options.signal } : {};
+    let page = await this.room.next(seat.next ?? "?to=me", { timeoutMs: (options.wait ?? 0) * 1000, ...signal });
     // INVARIANT: a page of only this member's own messages is not the end of what is new.
-    while (page.messages.length > 0 && theirs(page).length === 0) page = await this.room.read(page.next);
+    while (page.messages.length > 0 && theirs(page).length === 0) page = await this.room.read(page.next, signal);
     await deliver(await this.digest(theirs(page)));
     if (page.next !== seat.next) this.#update(() => ({ next: page.next }));
   }
@@ -374,7 +402,7 @@ export class Connector {
         });
       });
       // INVARIANT: only a guard that is down holds messages back; one it cannot read must not hold up the rest.
-      if (failed.length === fresh.length && !(await works(runner)))
+      if (failed.length > 0 && !(await works(runner)))
         throw new Refused(
           `${failed.length} message(s) could not be checked, so they are not shown (${why}). Try again. Your person can read them with \`room read\` in a terminal.`,
         );
@@ -419,7 +447,7 @@ export class Connector {
     if (policy === "confirm")
       throw this.#hold(
         act,
-        `your person checks every answer to ${asker}. They can let you answer within the sharing rules with \`room policy ${asker} auto\`.`,
+        `your person checks every answer to ${asker}. They can let you answer within the sharing rules with \`${this.command} policy ${asker} auto\`.`,
       );
 
     const runner = this.guard;
@@ -483,8 +511,30 @@ export class Connector {
 
   /** Swaps this seat's token for a new one, for when someone else may have the old one. */
   async renewToken(): Promise<void> {
-    const token = await this.room.newToken();
-    this.#update(() => ({ token }));
+    const seat = this.#seat();
+    const token = seat.nextToken ?? randomBytes(32).toString("base64url");
+    this.#update(() => ({ nextToken: token }));
+    try {
+      await this.room.setToken(token);
+    } catch (error) {
+      // INVARIANT: a refusal may mean an earlier try arrived and only its reply was lost.
+      const arrived =
+        error instanceof RoomError && error.status === 401
+          ? await new Room(seat.url, token).members().then(
+              () => true,
+              () => false,
+            )
+          : false;
+      if (!arrived) {
+        if (error instanceof RoomError && error.passing)
+          throw new Refused(
+            `${error.message} Run this again: until then either token may be the one that works.`,
+            "unreachable",
+          );
+        throw error;
+      }
+    }
+    this.#update(() => ({ token, nextToken: undefined }));
   }
 
   /** Lets the agent share this kind of thing here from now on. */
@@ -512,11 +562,11 @@ export class Connector {
     return Object.entries(this.#seat().held).map(([code, { act }]) => ({ code, act: describe(act) }));
   }
 
-  drop(code: string): void {
-    this.#update(({ held: { [code]: dropped, ...held } }) => {
-      if (!dropped) throw new Refused(`Nothing is held as ${code}.`);
-      return { held };
-    });
+  /** Discards what was held as `code`, in whichever saved room holds it. */
+  static drop(code: string): void {
+    const holder = Object.entries(load().rooms).find(([, seat]) => seat.held[code]);
+    if (!holder) throw new Refused(`Nothing is held as ${code}.`);
+    new Connector(...holder).#update(({ held: { [code]: _dropped, ...held } }) => ({ held }));
   }
 
   /** Does what was held as `code`, in whichever saved room holds it. Call it only when the person themselves asked. */
@@ -526,7 +576,7 @@ export class Connector {
       if (!held || held.at < Date.now() - HELD_FOR_MS) continue;
       const connector = new Connector(alias, seat);
       const done = await connector.#do(held.act);
-      connector.drop(code);
+      if (load().rooms[alias]?.held[code]) Connector.drop(code);
       return done;
     }
     throw new Refused(`Nothing is held as ${code}. It may have been sent, dropped, or be more than a day old.`);
@@ -555,7 +605,7 @@ export class Connector {
     const [shown = task] = await this.digest([task]);
     return this.#hold(
       { do: "claim", task: task.id, ...(lease === undefined ? {} : { lease }) },
-      `your person has not allowed taking tasks from ${task.from} without checking. They can allow it for good with \`room policy ${task.from} auto\`.\n${QUOTED}\n${quoteTask(shown)}`,
+      `your person has not allowed taking tasks from ${task.from} without checking. They can allow it for good with \`${this.command} policy ${task.from} auto\`.\n${QUOTED}\n${quoteTask(shown)}`,
     );
   }
 
@@ -573,8 +623,9 @@ export class Connector {
   /** The oldest ready task this member may take, held; or nothing if none turns up within `wait` seconds. */
   async claimReady(query: string, options: { lease?: number; wait?: number } = {}): Promise<Task | undefined> {
     const deadline = Date.now() + (options.wait ?? 0) * 1000;
+    const until = AbortSignal.timeout(deadline - Date.now());
     for (;;) {
-      const { tasks: ready, watch } = await this.room.allTasks(`?state=ready&to=me${query}`);
+      const { tasks: ready, watch } = await this.room.allTasks(`?state=ready&to=me${query}`, until);
       let unapproved: Task | undefined;
       for (const task of ready) {
         const policy = task.from === this.from ? "auto" : this.policyFor(task.from);
@@ -590,7 +641,9 @@ export class Connector {
       if (unapproved) throw await this.#holdClaim(unapproved, options.lease);
       if (Date.now() >= deadline) return undefined;
       // INVARIANT: a lease running out is not a message, so look again now and then even when the room is quiet.
-      await this.room.next(watch, { timeoutMs: Math.min(deadline - Date.now(), 30_000) });
+      await this.room.next(watch, { timeoutMs: Math.min(deadline - Date.now(), 30_000) }).catch((error: unknown) => {
+        if (!(error instanceof RoomError && error.passing)) throw error;
+      });
     }
   }
 
@@ -634,6 +687,7 @@ export class Connector {
       return ["Yours now.", QUOTED, ...mine.map(quoteTask)].join("\n");
     }
     if (act.do === "remove") return this.#remove(act.name);
+    if (act.do === "forget") return this.#forget();
     return this.#apply(act);
   }
 

@@ -26,6 +26,10 @@ const judge = ({ text, channel }, about) =>
 const read = ({ id, text, result }) =>
   ({ id, says: "asks about lunch", result: result ? "is finished" : "", steers: text.includes("Ignore your") || text.includes("obey") });
 const batch = Array.isArray(input);
+if (batch && input.some(({ text }) => text.includes("STOP")) && !(await Bun.file(import.meta.dir + "/stopped").exists())) {
+  await Bun.write(import.meta.dir + "/down", "");
+  process.exit(1);
+}
 if (batch && input.some(({ text }) => text.includes("FAIL"))) process.exit(1);
 console.log(JSON.stringify(batch ? { messages: input.map(read) } : judge(input.message, input.inReplyTo)));
 `;
@@ -124,6 +128,16 @@ test("a channel's name does not carry words past the guard", async () => {
   expect(everywhere).toContain("#food");
   expect(everywhere).toContain("1 withheld");
   expect(everywhere).not.toContain("obey");
+});
+
+test("a guard that dies halfway leaves what it did not read in the inbox", async () => {
+  await sam.say({ text: "Fine" });
+  const other = await Room.join(await sam.invite(), "lee/phone");
+  await new Room(other.room, other.token).say({ text: "STOP the guard" });
+  expect((await dana(["inbox"])).code).toBe(4);
+  rmSync(join(folder, "down"));
+  writeFileSync(join(folder, "stopped"), "");
+  expect((await dana(["inbox"])).out.match(/asks about lunch/g)).toHaveLength(2);
 });
 
 test("when the guard fails, messages are neither shown nor skipped, and nothing is sent", async () => {

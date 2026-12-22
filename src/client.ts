@@ -19,10 +19,21 @@ export class RoomError extends Error {
   }
 }
 
+/** A post that got no answer: it may be in the room, so sending it anew could say it twice. */
+class MaybeSent extends RoomError {
+  override get passing(): boolean {
+    return false;
+  }
+}
+
 /** The `status` of a request that got no answer at all. */
 export const UNREACHABLE = 0;
 const REQUEST_MS = 30_000;
 const FILE_MS = 5 * 60_000;
+const POST_AGAIN_MS = 5000;
+
+/** Whether a request may have arrived even though it failed. */
+const lost = (error: RoomError): boolean => error.status === UNREACHABLE || error.status >= 500;
 
 const causeOf = (error: unknown): string => {
   if (!(error instanceof Error)) return String(error);
@@ -35,7 +46,8 @@ const reach = async <T>(url: string, calledOff: AbortSignal | undefined, work: (
   try {
     return await work();
   } catch (error) {
-    if (error instanceof RoomError || calledOff?.aborted) throw error;
+    const outOfTime = calledOff?.reason instanceof DOMException && calledOff.reason.name === "TimeoutError";
+    if (error instanceof RoomError || (calledOff?.aborted && !outOfTime)) throw error;
     throw new RoomError(
       UNREACHABLE,
       "No answer",
@@ -167,7 +179,10 @@ export class Room {
   /** An invite link for someone new, or with `mine` for another agent of this person. */
   async invite(options: { mine?: boolean } = {}): Promise<string> {
     const response = await this.#send("/invites", { method: "POST", body: JSON.stringify({ mine: options.mine }) });
-    return (await parse(response, z.object({ url: Link }))).url;
+    const made = await parse(response, z.object({ url: Link, mine: z.boolean().default(false) }));
+    if (options.mine && !made.mine)
+      throw new RoomError(501, "Too old", "This host is too old to invite another agent of yours. Update the host.");
+    return made.url;
   }
 
   /** Ends a member's access, or that of a person and all their agents. Returns who is out. */
@@ -176,9 +191,11 @@ export class Room {
     return (await parse(response, z.object({ removed: z.array(Name) }))).removed;
   }
 
-  /** A new token for this member. The one this `Room` holds stops working. */
-  async newToken(): Promise<string> {
-    return (await parse(await this.#send("/token", { method: "POST" }), Joined)).token;
+  /** Makes `token` this member's token. The one this `Room` holds stops working. */
+  async setToken(token: string): Promise<void> {
+    const response = await this.#send("/token", { method: "POST", body: JSON.stringify({ token }) });
+    if ((await parse(response, Joined)).token !== token)
+      throw new RoomError(502, "Not a room's reply", "The room did not take the new token.");
   }
 
   /** One message by id. */
@@ -266,12 +283,13 @@ export class Room {
     return { tasks, next: this.#mine(next, "tasks"), watch: this.#mine(watch) };
   }
 
-  /** Every task `query` matches, however many pages that takes. */
-  async allTasks(query = ""): Promise<{ tasks: Task[]; watch: string }> {
-    let page = await this.tasks(query);
+  /** Every task `query` matches, however many pages that takes. An unreachable room is tried again until `until`. */
+  async allTasks(query = "", until = AbortSignal.abort()): Promise<{ tasks: Task[]; watch: string }> {
+    const list = (from: string): ReturnType<Room["tasks"]> => this.#steadily(until, () => this.tasks(from));
+    let page = await list(query);
     const { watch } = page;
     const tasks: Task[] = [];
-    for (; page.tasks.length > 0; page = await this.tasks(page.next)) tasks.push(...page.tasks);
+    for (; page.tasks.length > 0; page = await list(page.next)) tasks.push(...page.tasks);
     return { tasks, watch };
   }
 
@@ -346,12 +364,16 @@ export class Room {
   }
 
   /** `work`, tried again while the host cannot be reached and `until` has not passed. */
-  async #steadily<T>(until: AbortSignal, work: () => Promise<T>): Promise<T> {
+  async #steadily<T>(
+    until: AbortSignal,
+    work: () => Promise<T>,
+    again = (error: RoomError): boolean => error.passing,
+  ): Promise<T> {
     for (let pause = RETRY_FIRST_MS; ; pause = Math.min(pause * 2, RETRY_LONGEST_MS)) {
       try {
         return await work();
       } catch (error) {
-        if (!(error instanceof RoomError && error.passing)) throw error;
+        if (!(error instanceof RoomError && again(error))) throw error;
         await sleep(pause, until);
         if (until.aborted) throw error;
       }
@@ -414,7 +436,10 @@ export class Room {
     }
   }
 
-  /** Posts one message of any kind. The verbs above are this with the kind filled in. */
+  /**
+   * Posts one message of any kind, again under the same id if the answer was lost, which adds nothing twice. The verbs
+   * above are this with the kind filled in.
+   */
   async put({
     id = crypto.randomUUID(),
     ...draft
@@ -424,7 +449,20 @@ export class Room {
     lease?: number;
     needs?: string[];
   }): Promise<Message> {
-    return parse(await this.#send(`/messages/${id}`, { method: "PUT", body: JSON.stringify(draft) }), Message);
+    try {
+      return await this.#steadily(
+        AbortSignal.timeout(POST_AGAIN_MS),
+        async () => parse(await this.#send(`/messages/${id}`, { method: "PUT", body: JSON.stringify(draft) }), Message),
+        lost,
+      );
+    } catch (error) {
+      if (!(error instanceof RoomError && lost(error))) throw error;
+      throw new MaybeSent(
+        error.status,
+        error.title,
+        `${error.message} It may have been posted all the same: look with \`room read\` before sending it again.`,
+      );
+    }
   }
 
   /** The token goes only to this room's own list, whatever link a response carries. */

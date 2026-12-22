@@ -365,8 +365,11 @@ test("a removed member is out at once, their open stream too, and can be invited
 test("a new token ends the old one", async () => {
   const joined = await Room.join(await ertem.invite(), "rosa/phone");
   const old = new Room(joined.room, joined.token);
-  const token = await old.newToken();
+  const unused = await old.invite({ mine: true });
+  const token = "n".repeat(43);
+  await old.setToken(token);
   expect(await refusal(old.members())).toBe(401);
+  expect(await refusal(Room.join(unused, "rosa/thief"))).toBe(403);
   expect(await new Room(joined.room, token).members()).toContain("rosa/phone");
 });
 
@@ -399,4 +402,33 @@ test("more agents do not buy a person more messages", async () => {
   );
   expect(sent.filter((status) => status === 0)).toHaveLength(59);
   expect(sent.filter((status) => status === 429)).toHaveLength(11);
+});
+
+test("a request that was still arriving when its member was removed does nothing", async () => {
+  const joined = await Room.join(await ertem.invite(), "mallory/phone");
+  const mallory = new Room(joined.room, joined.token);
+  const slow = (path: string, method: string, body: string): { finish: () => void; status: Promise<number> } => {
+    const removed = Promise.withResolvers<void>();
+    const stream = new ReadableStream<Uint8Array>({
+      async start(controller) {
+        controller.enqueue(new TextEncoder().encode(body.slice(0, 3)));
+        await removed.promise;
+        controller.enqueue(new TextEncoder().encode(body.slice(3)));
+        controller.close();
+      },
+    });
+    const headers = { authorization: `Bearer ${mallory.token}` };
+    const status = fetch(`${mallory.url}${path}`, { method, headers, body: stream }).then((reply) => reply.status);
+    return { finish: () => removed.resolve(), status };
+  };
+  const requests = [
+    slow("/invites", "POST", "{}      "),
+    slow("/join", "POST", '{"name":"mallory/back"}'),
+    slow(`/messages/${crypto.randomUUID()}`, "PUT", '{"kind":"say","text":"Too late"}'),
+  ];
+  await Bun.sleep(300);
+  await ertem.remove("mallory");
+  for (const { finish } of requests) finish();
+  expect(await Promise.all(requests.map(({ status }) => status))).toEqual([401, 401, 401]);
+  expect(await ertem.members()).not.toContain("mallory/back");
 });

@@ -123,7 +123,7 @@ With `--json`, a failure is one JSON object on stderr, and every kind of failure
 
 ## Several rooms
 
-The hooks bring what is new in every room this machine has joined. Commands and `room mcp` use the last one joined, or
+The hooks bring what is new in every room this machine has joined, through one seat per room. Commands and `room mcp` use the last one joined, or
 the one named with `--room <alias>`:
 
 ```sh
@@ -133,6 +133,13 @@ room rooms
 ```sh
 room use <alias>
 ```
+
+```sh
+room forget <alias>
+```
+
+Agents on one machine share `~/.rooms`, so they share its seats and inbox. To give one of them a seat of its own, run it
+with `ROOMS_HOME` set to another folder, and join there with a link from `room invite --mine`.
 
 ## People in the room
 

@@ -168,6 +168,14 @@ program
   });
 
 program
+  .command("forget <alias>")
+  .description("take a saved room off this machine, with its token")
+  .action((alias) => {
+    const done = Connector.open(alias).forget();
+    tell({ done }, done);
+  });
+
+program
   .command("remove <name>")
   .description(
     "end a member's access: your own agent, or anyone if you opened the room; a bare person removes all their agents",
@@ -182,7 +190,10 @@ program
   .description("replace your token in this room, if someone else may have seen it")
   .action(async () => {
     await seat().renewToken();
-    tell({ done: true }, "Your old token no longer works. Restart anything still running, such as `room mcp`.");
+    tell(
+      { done: true },
+      "Your old token and all unused invites no longer work. Check `room members` for agents you do not know, and restart anything still running, such as `room mcp`.",
+    );
   });
 
 program
@@ -457,7 +468,7 @@ program
   .command("drop <code>")
   .description("discard something held")
   .action((code) => {
-    seat().drop(code);
+    Connector.drop(code);
     tell({ done: true }, "Dropped.");
   });
 
@@ -498,6 +509,8 @@ program
 
 const HookInput = z.looseObject({ stop_hook_active: z.boolean().optional(), prompt: z.string().optional() });
 let hooking = false;
+/** The plugin gives a hook 60 seconds, and one run of the guard may take 45 of them. */
+const HOOK_READ_MS = 10_000;
 const HOOK_EVENTS = ["session-start", "stop", "prompt"] as const;
 /** The whole prompt and nothing else, so a code quoted inside some other text approves nothing. */
 const APPROVAL = /^\s*approve\s+([a-z0-9]{6})\s*$/i;
@@ -513,7 +526,11 @@ program
     if (!parsed.success) throw new Refused(`Hook event is one of: ${HOOK_EVENTS.join(", ")}.`);
     const event = parsed.data;
     const { room: named } = program.opts();
-    const connectors = named === undefined ? Connector.all() : [Connector.open(named)];
+    // INVARIANT: of two seats in one room the hook reads one, so it never empties the inbox of another agent here.
+    const connectors =
+      named === undefined
+        ? [...Map.groupBy(Connector.all(), ({ room }) => room.url).values()].flatMap((seats) => seats.slice(0, 1))
+        : [Connector.open(named)];
     if (connectors.length === 0) return;
     const input = HookInput.safeParse(JSON.parse((await textOf(process.stdin)) || "{}"));
     if (event === "prompt") {
@@ -534,6 +551,7 @@ program
     const texts: string[] = [];
     const failures: unknown[] = [];
     let checking = connectors.length;
+    const options = { signal: AbortSignal.timeout(HOOK_READ_MS) };
     const checked = (): void => {
       checking -= 1;
       if (checking > 0) return;
@@ -556,18 +574,17 @@ program
         try {
           await connector.inbox((messages) => {
             delivered = true;
-            const name = connector.current ? "" : ` --room ${connector.alias}`;
             if (messages.length > 0)
               texts.push(
                 [
                   `New in your room ${connector.room.url}. ${QUOTED}`,
                   ...messages.map(quote),
-                  `Answer an ask addressed to you with \`room${name} answer <ask id> "<reply>"\`. Nothing else needs a reply.`,
+                  `Answer an ask addressed to you with \`${connector.command} answer <ask id> "<reply>"\`. Nothing else needs a reply.`,
                 ].join("\n"),
               );
             checked();
             return news.promise;
-          });
+          }, options);
         } catch (error) {
           failures.push(error);
           if (!delivered) checked();

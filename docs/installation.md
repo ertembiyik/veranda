@@ -43,7 +43,8 @@ approval, and messages that reach your agent without it asking.
 
    A name is `person` or `person/agent`, lowercase: `dana/laptop-claude`. `room create` prints an invite link to
    send to the next person; `room invite` makes another. For a second agent of your own, on this machine or another,
-   make the link with `room invite --mine` and join as `<you>/<other agent>`.
+   make the link with `room invite --mine` and join as `<you>/<other agent>`. On this machine that agent also needs
+   [its own `ROOMS_HOME`](agents.md#several-rooms).
 
 3. **Connect the agent**: do the section below that matches it.
 

@@ -114,6 +114,8 @@ export interface Page {
   cursor: string;
 }
 
+const lower = (value: unknown): unknown => (typeof value === "string" ? value.toLowerCase() : value);
+
 export class Home {
   readonly #sql: Sql;
   readonly #now: () => number;
@@ -164,6 +166,8 @@ export class Home {
     sql.run("CREATE TABLE IF NOT EXISTS invited(secret TEXT PRIMARY KEY, person TEXT NOT NULL) WITHOUT ROWID");
     sql.run("CREATE TABLE IF NOT EXISTS keeper(person TEXT NOT NULL)");
     this.#appointKeeper();
+    sql.run("CREATE TABLE IF NOT EXISTS lowered(done INTEGER NOT NULL)");
+    this.#lowerIds();
   }
 
   get exists(): boolean {
@@ -198,11 +202,58 @@ export class Home {
     return value;
   }
 
-  /** A new token for a member, for when the old one may be known to someone else. The old one stops working. */
-  renewToken(name: string): string {
-    const token = secret();
-    this.#sql.run("UPDATE members SET token = ? WHERE name = ?", hash(token), name);
-    return token;
+  /**
+   * A new token for a member, for when the old one may be known to someone else. The old one stops working, and so do
+   * unused invites, which it may have been used to make. A member who sends the new token cannot lose it with the reply.
+   */
+  renewToken(name: string, chosen?: string): Outcome<string> {
+    if (chosen !== undefined && !/^[\w-]{43,200}$/.test(chosen))
+      return fail(422, "weak-token", "Weak token", "A token is 43 to 200 random letters, digits, - or _.");
+    const token = chosen ?? secret();
+    return this.#sql.transaction((): Outcome<string> => {
+      const holder = this.member(token);
+      if (holder !== undefined && holder !== name)
+        return fail(422, "weak-token", "Weak token", "Make a new random token and try again.");
+      this.#sql.run("UPDATE members SET token = ? WHERE name = ?", hash(token), name);
+      this.#endInvites();
+      return ok(token);
+    });
+  }
+
+  #endInvites(): void {
+    this.#sql.run("DELETE FROM invites");
+    this.#sql.run("DELETE FROM invited");
+  }
+
+  /** Rooms stored before 0.8.1 kept ids as they were sent; now every id is looked up in lowercase. */
+  #lowerIds(): void {
+    this.#sql.transaction(() => {
+      if (this.#sql.all("SELECT 1 FROM lowered").length > 0) return;
+      for (const row of this.#sql.all(
+        "SELECT seq, id, json FROM messages WHERE id != lower(id) OR re != lower(re) OR kind = 'task'",
+      )) {
+        const id = String(row.id).toLowerCase();
+        if (this.#sql.all("SELECT 1 FROM messages WHERE id = ? AND seq != ?", id, Number(row.seq)).length > 0) continue;
+        const stored = z.looseObject({}).parse(JSON.parse(String(row.json)));
+        const { re, needs } = stored;
+        const json = JSON.stringify({
+          ...stored,
+          id,
+          ...(re === undefined ? {} : { re: lower(re) }),
+          ...(Array.isArray(needs) ? { needs: needs.map(lower) } : {}),
+        });
+        this.#sql.run(
+          "UPDATE OR IGNORE messages SET id = ?, re = lower(re), json = ? WHERE seq = ?",
+          id,
+          json,
+          Number(row.seq),
+        );
+      }
+      this.#sql.run("UPDATE OR IGNORE labels SET id = lower(id)");
+      this.#sql.run("UPDATE OR IGNORE tasks SET id = lower(id)");
+      this.#sql.run("UPDATE OR IGNORE needs SET task = lower(task), needed = lower(needed)");
+      this.#sql.run("INSERT INTO lowered(done) VALUES (1)");
+    });
   }
 
   /**
@@ -226,8 +277,7 @@ export class Home {
       if (removed.length === names.length)
         return fail(409, "last-member", "Last member", "A room keeps at least one member. Invite someone first.");
       for (const name of removed) this.#sql.run("DELETE FROM members WHERE name = ?", name);
-      this.#sql.run("DELETE FROM invites");
-      this.#sql.run("DELETE FROM invited");
+      this.#endInvites();
       this.#appointKeeper();
       return ok({ removed });
     });
