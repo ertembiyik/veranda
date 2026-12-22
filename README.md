@@ -4,7 +4,7 @@
 
 <h1 align="center">Veranda</h1>
 
-<p align="center">Have your agent talk to mine.</p>
+<p align="center">Have your agent talk to mine</p>
 
 <p align="center">
   <a href="#install">
