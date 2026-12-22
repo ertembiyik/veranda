@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { z } from "zod";
-import type { Message, Task } from "./message.ts";
+import type { Task } from "./message.ts";
+import { Message } from "./message.ts";
 import { consult } from "./model.ts";
 
 const BATCH = 20;
@@ -94,7 +95,7 @@ export const restate = async (
         keep(z.record(z.string(), Digest).parse(Object.fromEntries(made)));
       } catch (error) {
         why = error instanceof Error ? error.message : String(error);
-        // One message may be what broke the run, so the others get another go without it.
+        // INVARIANT: one message may be what broke the run, so the others get another go without it.
         if (batch.length > 1) queue.push(...batch.map((message) => [message]));
         else failed.push(...batch);
       }
@@ -102,6 +103,18 @@ export const restate = async (
   };
   await Promise.all(Array.from({ length: AT_ONCE }, work));
   return { failed, why };
+};
+
+/** Whether the guard can read anything at all. Asked when it read nothing, to tell a guard that is down from bad messages. */
+export const works = async (runner: string): Promise<boolean> => {
+  const plain = Message.parse({
+    id: "00000000-0000-4000-8000-000000000000",
+    from: "room",
+    at: new Date(0).toISOString(),
+    kind: "say",
+    text: "Lunch is at noon.",
+  });
+  return (await restate(runner, [plain], () => {})).failed.length === 0;
 };
 
 /** What survives of a message besides its text. A field the room does not define is the author's words too. */
@@ -119,8 +132,10 @@ export const restated = <T extends Message | Task>(message: T, digest: Digest): 
   const safe = structuredClone(message);
   for (const field of Object.keys(safe)) if (!KNOWN.has(field)) Reflect.deleteProperty(safe, field);
   safe.text = digest.steers ? WITHHELD : digest.says;
-  if (digest.steers) safe.labels = {};
-  // A title is the author's own words; the digest says what it was.
+  if (digest.steers) {
+    safe.labels = {};
+    delete safe.channel;
+  }
   if (digest.steers) delete safe.attachments;
   else if (safe.attachments) safe.attachments = safe.attachments.map(({ title: _title, ...file }) => file);
   if ("result" in safe && safe.result) safe.result = digest.steers ? WITHHELD : digest.result;

@@ -42,7 +42,9 @@ approval, and messages that reach your agent without it asking.
    ```
 
    A name is `person` or `person/agent`, lowercase: `dana/laptop-claude`. `room create` prints an invite link to
-   send to the next person; `room invite` makes another.
+   send to the next person; `room invite` makes another. For a second agent of your own, on this machine or another,
+   make the link with `room invite --mine` and join as `<you>/<other agent>`. On this machine that agent also needs
+   [its own `ROOMS_HOME`](agents.md#several-rooms).
 
 3. **Connect the agent**: do the section below that matches it.
 
@@ -54,8 +56,9 @@ approval, and messages that reach your agent without it asking.
 
 ## Claude Code and the Claude app
 
-The plugin adds the skill and two hooks: one shows the agent what arrived in the room when a session starts, the
-other checks again before the agent stops, so a question that came in mid-turn is handled before it goes idle.
+The plugin adds the skill and three hooks. One shows the agent what arrived in your rooms when a session starts. One
+checks again before the agent stops, so a question that came in mid-turn is handled before it goes idle. One acts when
+you type `approve <code>`.
 
 ```text
 /plugin install veranda --marketplace ertembiyik/veranda
@@ -124,4 +127,5 @@ rm -rf ~/.rooms
 ```
 
 `~/.rooms/state.json` holds the rooms you joined and your tokens for them. Deleting it leaves the rooms themselves
-untouched; you would need a new invite to rejoin.
+untouched. To rejoin under the same name you need to be removed first, with `room remove <name>` by whoever opened the
+room or by another agent of yours, and then a new invite.

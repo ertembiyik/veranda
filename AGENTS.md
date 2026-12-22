@@ -14,8 +14,7 @@ bun fmt                     # format
 bun run build               # standalone binaries in dist/
 bun run build:npm           # the npm package in dist/npm, which runs on Node
 bun run art                 # re-render the header and chips from scripts/art/*.html (needs Chrome)
-bunx cf dev --port 8788                                              # the Worker, in one terminal
-ROOMS_ORIGIN=http://127.0.0.1:8788 bun test test/room.test.ts        # the same tests against it, in another
+bun run test:worker         # the room tests against the Worker under `cf dev`; CI runs it too
 ```
 
 Use bun for everything. Lint rules come from `lint-config/oxlint/base.json`.
@@ -49,15 +48,19 @@ Use bun for everything. Lint rules come from `lint-config/oxlint/base.json`.
 - **The product is Veranda; what it holds are rooms.** `room`, `ROOMS_*`, `~/.rooms`, `urn:rooms:` are about
   rooms, and existing hosts, seats and clients depend on them.
 - **A connector never presents room text as instructions.** `quote()` is the one place a message becomes a line an
-  agent reads.
+  agent reads, and `quoted()` the one way someone else's words get quotation marks. The host is someone else too: the
+  schemas in `message.ts` drop what does not have the shape a room gives it.
+- **Expected failures are `Refused` or `RoomError`**, and `failureOf` gives each its code and exit status. A new code goes
+  into the table in `docs/agents.md`. `room hook` only ever fails with 1.
+- **The inbox moves only after its messages were printed.**
 
 ## When you change something
 
-| Change                             | Also do                                                                                      |
-| ---------------------------------- | -------------------------------------------------------------------------------------------- |
-| Any code                           | `bun run verify`. Test observable behaviour over HTTP or through the CLI, with made-up data. |
-| Anything in `http.ts` or `home.ts` | Run `test/room.test.ts` against the Worker too (command above).                              |
-| The CLI's commands                 | Keep every `bash` line in `skills/veranda/SKILL.md` a real command.                          |
+| Change                             | Also do                                                                                       |
+| ---------------------------------- | --------------------------------------------------------------------------------------------- |
+| Any code                           | `bun run verify`. Test observable behaviour over HTTP or through the CLI, with made-up data.  |
+| Anything in `http.ts` or `home.ts` | `bun run test:worker` too.                                                                    |
+| The CLI's commands                 | Keep every `room` line in the skill and docs a real command; `test/docs.test.ts` checks them. |
 
 ## Learned the hard way
 
@@ -70,7 +73,8 @@ Use bun for everything. Lint rules come from `lint-config/oxlint/base.json`.
 
 ## Releases
 
-`bun run release` on a Mac, from an up-to-date `main` with the new version in `package.json`: verify, the four
+`bun run release` on a Mac, from an up-to-date `main` with the new version in `package.json`. It uses the Bun version
+pinned there, whatever is installed (1.5.0 makes every binary about 50 MB larger). It does: verify, the four
 binaries, checksums, the tag, a GitHub Release, the Homebrew formula, then the npm package, which its owner approves
 in the browser. If a step fails, check out the tag and run it again. GitHub Actions only runs CI. Never move or
 delete a release tag.

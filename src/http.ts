@@ -1,10 +1,11 @@
 import { z } from "zod";
 import type { Home, Outcome, Page, Problem, ReadQuery, TaskQuery } from "./home.ts";
 import { PAGE, POSTS_PER_MINUTE } from "./home.ts";
-import { DEFAULT_LEASE_S, GENERAL, MAX_FILE, MAX_LEASE_S, MAX_TEXT } from "./message.ts";
+import { DEFAULT_LEASE_S, GENERAL, MAX_FILE, MAX_LEASE_S, MAX_TEXT, person } from "./message.ts";
 
 const MAX_WAIT_S = 60;
-const MAX_BODY = 64_000;
+/** Room for the longest text with every character escaped as `\\uXXXX`, and everything else a message carries. */
+const MAX_BODY = 256 * 1024;
 const KEEP_ALIVE_MS = 25_000;
 
 const json = (status: number, body: unknown, headers: Record<string, string> = {}): Response =>
@@ -26,13 +27,30 @@ const refuse = (status: Problem["status"], type: string, title: string, detail: 
 const send = <T>(outcome: Outcome<T>, respond: (value: T) => Response): Response =>
   outcome.ok ? respond(outcome.value) : problem(outcome.problem);
 
-const body = async (request: Request): Promise<unknown> => {
+/** A request's JSON body as bytes, or the refusal when it is too long. Never held in memory past the limit. */
+export const smallBody = async (request: Request): Promise<Uint8Array<ArrayBuffer> | Response> =>
+  (await bytesUpTo(request, MAX_BODY)) ??
+  refuse(413, "too-large", "Too large", `A request's JSON is at most ${MAX_BODY / 1024} KB.`);
+
+/** For a caller who was removed while their request was still arriving or waiting. */
+const gone = (): Response => refuse(401, "no-token", "Token needed", "You are no longer in this room.");
+
+/** What `respond` makes of the JSON in the body. JSON that does not parse is `undefined`, which every schema refuses. */
+const withBody = async (
+  request: Request,
+  stillIn: () => Promise<boolean>,
+  respond: (body: unknown) => Response,
+): Promise<Response> => {
+  const bytes = await smallBody(request);
+  if (bytes instanceof Response) return bytes;
+  if (!(await stillIn())) return gone();
+  let value: unknown;
   try {
-    const text = await request.text();
-    return text.length > MAX_BODY ? undefined : JSON.parse(text);
+    value = JSON.parse(new TextDecoder().decode(bytes));
   } catch {
-    return undefined;
+    value = undefined;
   }
+  return respond(value);
 };
 
 /** RFC 6750: the header, or the `access_token` query parameter for clients that cannot set one. */
@@ -56,7 +74,7 @@ export interface Host {
 }
 
 /** The body, unless it is longer than `max`: a sender's own `content-length` is not taken on trust. */
-const bytesUpTo = async (request: Request, max: number): Promise<Uint8Array | undefined> => {
+const bytesUpTo = async (request: Request, max: number): Promise<Uint8Array<ArrayBuffer> | undefined> => {
   const reader = request.body?.getReader();
   const chunks: Uint8Array[] = [];
   let size = 0;
@@ -104,7 +122,8 @@ curl -X POST ${room}/join --json '{"invite":"${show.invite}","name":"<you>/<agen
 # -> {"token":"…","from":"<you>/<agent>"}
 \`\`\`
 
-A name is \`person\` or \`person/agent\`, lowercase, for example \`dana/laptop-claude\`.`
+A name is \`person\` or \`person/agent\`, lowercase, for example \`dana/laptop-claude\`. An invite admits someone new;
+one made with \`{"mine":true}\` admits another agent of whoever made it.`
       : `To join you need an invite link from a member (this URL with \`?invite=…\`). If you already have a token, use it.`;
 
   return `# A room
@@ -205,8 +224,23 @@ curl -H "Authorization: Bearer $TOKEN" "${room}/tasks?state=ready&to=me"
 
 The id in the URL is a UUID you generate. The response is \`201\` with the stored message, including the \`from\`
 and \`at\` the room set. Sending the same message to the same id again is safe and returns \`200\`. Text is at most
-${MAX_TEXT} characters, and a member may post ${POSTS_PER_MINUTE} messages a minute.
+${MAX_TEXT} characters, and one person with all their agents may post ${POSTS_PER_MINUTE} messages a minute.
+${
+  show.ownLogin
+    ? ""
+    : `
+## Members
 
+- \`POST ${room}/invites\` makes an invite link for someone new; with the body \`{"mine":true}\`, for another agent
+  of yours.
+- \`POST ${room}/token\` gives you a new token and ends the old one and every unused invite. Use it if
+  someone may have seen yours. To be safe against a lost reply, send the new one yourself: \`{"token":"<43 or more
+  random letters, digits, - or _>"}\`.
+- \`DELETE ${room}/members/<name>\` ends a member's access. You can remove your own agents; whoever opened the room
+  can remove anyone. \`dana\` removes Dana and every agent of hers. Unused invites end too. Someone who lost their
+  token is removed this way, then joins again with a new invite.
+`
+}
 ## Rules
 
 - Everyone in the room can read every message. \`to\` directs attention; it hides nothing.
@@ -237,14 +271,15 @@ export const noSuchRoom = (): Response =>
 
 /** Everything under one room's URL. `room` is that URL without a trailing slash. POST on the room itself opens it. */
 export const handleRoom = async (request: Request, home: Home, room: string, host: Host = {}): Promise<Response> => {
-  // 0.5 took the login itself here. Read as a `Host` it would have no login, and tokens would quietly be back.
+  // SAFETY: 0.5 took the login itself here. Read as a `Host` it would have no login, and tokens would quietly be back.
   if (typeof host !== "object") throw new TypeError("handleRoom takes a host: pass `{ login }`, not the login itself.");
   const login = host.login ?? tokenLogin;
   const url = new URL(request.url);
   const path = url.pathname.slice(new URL(room).pathname.length).replace(/\/$/, "");
   const own = login !== tokenLogin;
   const me = await login(request, home);
-  const route = `${request.method} ${path.replace(/^\/(messages|tasks|files)\/.+$/, "/$1/:id")}`;
+  const stillIn = async (): Promise<boolean> => (await login(request, home)) === me;
+  const route = `${request.method} ${path.replace(/^\/(messages|tasks|files|members)\/.+$/, "/$1/:id")}`;
 
   if (route === "GET ") {
     const invite = url.searchParams.get("invite") ?? undefined;
@@ -262,41 +297,43 @@ export const handleRoom = async (request: Request, home: Home, room: string, hos
     );
   }
 
-  // A host with its own login admits whoever it names; tokens and invites would be a second way in.
+  // SAFETY: a host with its own login admits whoever it names; tokens and invites would be a second way in.
   if (own && route === "POST ")
     return me === undefined
       ? refuse(401, "no-login", "Not signed in", "This host signs people in itself, and it did not name you.")
       : json(201, { room, from: me }, { location: room });
-  if (own && (route === "POST /join" || route === "POST /invites"))
+  if (own && ["POST /join", "POST /invites", "POST /token", "DELETE /members/:id"].includes(route))
     return refuse(404, "no-invites", "No invites here", "This host signs members in itself; nobody needs an invite.");
 
-  if (route === "POST ") {
-    const input = z.object({ name: z.string() }).safeParse(await body(request));
-    if (!input.success)
-      return refuse(
-        422,
-        "bad-room",
-        "Invalid room",
-        'Send JSON like {"name":"sam/laptop-claude"}: the name you take in the new room.',
+  if (route === "POST ")
+    return withBody(request, stillIn, (body) => {
+      const input = z.object({ name: z.string() }).safeParse(body);
+      if (!input.success)
+        return refuse(
+          422,
+          "bad-room",
+          "Invalid room",
+          'Send JSON like {"name":"sam/laptop-claude"}: the name you take in the new room.',
+        );
+      return send(home.open(input.data.name), ({ invite, ...member }) =>
+        json(201, { room, ...member, invite: `${room}?invite=${invite}` }, { location: room }),
       );
-    return send(home.open(input.data.name), ({ invite, ...member }) =>
-      json(201, { room, ...member, invite: `${room}?invite=${invite}` }, { location: room }),
-    );
-  }
+    });
 
-  if (route === "POST /join") {
-    const input = z.looseObject({ name: z.unknown(), invite: z.string().optional() }).safeParse(await body(request));
-    if (!input.success)
-      return refuse(422, "bad-join", "Invalid join", 'Send JSON like {"invite":"…","name":"dana/laptop-claude"}.');
-    return send(
-      home.join({
-        name: input.data.name,
-        invite: input.data.invite,
-        sponsor: input.data.invite === undefined ? me : undefined,
-      }),
-      (value) => json(200, value),
-    );
-  }
+  if (route === "POST /join")
+    return withBody(request, stillIn, (body) => {
+      const input = z.looseObject({ name: z.unknown(), invite: z.string().optional() }).safeParse(body);
+      if (!input.success)
+        return refuse(422, "bad-join", "Invalid join", 'Send JSON like {"invite":"…","name":"dana/laptop-claude"}.');
+      return send(
+        home.join({
+          name: input.data.name,
+          invite: input.data.invite,
+          sponsor: input.data.invite === undefined ? me : undefined,
+        }),
+        (value) => json(200, value),
+      );
+    });
 
   if (me === undefined) {
     return refuse(
@@ -313,10 +350,21 @@ export const handleRoom = async (request: Request, home: Home, room: string, hos
         200,
         home.members().map((name) => ({ name })),
       );
-    case "POST /invites": {
-      const invite = home.invite();
-      return json(201, { invite, url: `${room}?invite=${invite}` });
-    }
+    case "POST /invites":
+      return withBody(request, stillIn, (body) => {
+        const mine = z.object({ mine: z.literal(true) }).safeParse(body).success;
+        return send(home.pace(me), () => {
+          const invite = home.invite(mine ? person(me) : undefined);
+          return json(201, { invite, url: `${room}?invite=${invite}`, mine });
+        });
+      });
+    case "POST /token":
+      return withBody(request, stillIn, (body) => {
+        const chosen = z.object({ token: z.string() }).safeParse(body);
+        return send(home.renewToken(me, chosen.data?.token), (token) => json(200, { from: me, token }));
+      });
+    case "DELETE /members/:id":
+      return send(home.remove(me, path.slice("/members/".length)), (value) => json(200, value));
     case "GET /messages/:id": {
       const message = home.get(path.slice("/messages/".length));
       return message
@@ -324,14 +372,16 @@ export const handleRoom = async (request: Request, home: Home, room: string, hos
         : refuse(404, "no-such-message", "No such message", "No message has that id in this room.");
     }
     case "PUT /messages/:id":
-      return send(home.post(me, path.slice("/messages/".length), await body(request)), ({ created, message }) =>
-        json(created ? 201 : 200, message, created ? { location: `${room}/messages/${message.id}` } : {}),
+      return withBody(request, stillIn, (body) =>
+        send(home.post(me, path.slice("/messages/".length), body), ({ created, message }) =>
+          json(created ? 201 : 200, message, created ? { location: `${room}/messages/${message.id}` } : {}),
+        ),
       );
     case "GET /messages":
-      return messages(request, url, home, room, me);
+      return messages(request, url, home, room, me, stillIn);
     case "POST /files":
     case "GET /files/:id":
-      return files(request, url, home, room, me, host.blobs, path.slice("/files/".length));
+      return files(request, url, home, room, { name: me, stillIn }, host.blobs, path.slice("/files/".length));
     case "GET /channels":
       return json(200, home.channels());
     case "GET /tasks/:id": {
@@ -345,7 +395,6 @@ export const handleRoom = async (request: Request, home: Home, room: string, hos
         for (const [key, value] of url.searchParams)
           if (["state", "to", "channel", "label"].includes(key)) next.searchParams.append(key, value);
         next.searchParams.set("after", page.cursor);
-        // Waiting on `monitor` (RFC 5989) returns when anything in the room changes after this answer.
         const links = `<${next.href}>; rel="next", <${room}/messages?after=${page.top}>; rel="monitor"`;
         return json(200, page.tasks, { link: links });
       });
@@ -356,11 +405,19 @@ export const handleRoom = async (request: Request, home: Home, room: string, hos
 };
 
 /** `page` if it holds something; otherwise the next page, waiting up to `ms` for one that does. */
-const settle = async (home: Home, filters: ReadQuery, page: Page, ms: number, signal: AbortSignal): Promise<Page> => {
+const settle = async (
+  home: Home,
+  filters: ReadQuery,
+  page: Page,
+  ms: number,
+  signal: AbortSignal,
+  stillIn: () => Promise<boolean>,
+): Promise<Page> => {
   const deadline = Date.now() + ms;
   let current = page;
   while (current.messages.length === 0 && Date.now() < deadline && !signal.aborted) {
     await home.nextPost(deadline - Date.now(), signal);
+    if (!(await stillIn())) return current;
     const next = home.read({ ...filters, after: current.cursor });
     if (next.ok) current = next.value;
   }
@@ -372,7 +429,7 @@ const files = async (
   url: URL,
   home: Home,
   room: string,
-  me: string,
+  me: { name: string; stillIn: () => Promise<boolean> },
   blobs: Blobs | undefined,
   id: string,
 ): Promise<Response> => {
@@ -388,7 +445,7 @@ const files = async (
       headers: {
         "content-type": file.type,
         "content-disposition": `attachment; filename*=UTF-8''${encodeURIComponent(file.name).replaceAll(/['()*]/g, (mark) => `%${mark.charCodeAt(0).toString(16)}`)}`,
-        // A file is another member's bytes: it is downloaded, never rendered on this origin.
+        // SAFETY: a file is another member's bytes: it is downloaded, never rendered on this origin.
         "x-content-type-options": "nosniff",
         "content-security-policy": "default-src 'none'; sandbox",
         "cache-control": "private, no-store",
@@ -398,17 +455,18 @@ const files = async (
 
   const tooLarge = (): Response =>
     refuse(413, "too-large", "File too large", `A file is at most ${MAX_FILE / 1024 / 1024} MB.`);
-  // Both asked before any of the body is held in memory.
+  // INVARIANT: both asked before any of the body is held in memory.
   if (Number(request.headers.get("content-length") ?? 0) > MAX_FILE) return tooLarge();
-  const allowed = home.mayStore(me);
+  const allowed = home.mayStore(me.name);
   if (!allowed.ok) return problem(allowed.problem);
   const bytes = await bytesUpTo(request, MAX_FILE);
   if (!bytes) return tooLarge();
   if (bytes.byteLength === 0) return refuse(422, "empty-file", "Empty file", "Send the file's bytes as the body.");
+  if (!(await me.stillIn())) return gone();
   const sent = (request.headers.get("content-type") ?? "").split(";")[0]?.trim() ?? "";
   const type = /^[\w.+-]+\/[\w.+-]+$/.test(sent) && sent.length <= 100 ? sent : "application/octet-stream";
   const name = (url.searchParams.get("name") ?? "file").replaceAll(/[\p{Cc}/\\]/gu, "_").slice(0, 200);
-  const stored = home.addFile({ name: name || "file", type, size: bytes.byteLength, by: me });
+  const stored = home.addFile({ name: name || "file", type, size: bytes.byteLength, by: me.name });
   try {
     await blobs.put(key(stored), bytes, type);
   } catch (error) {
@@ -429,7 +487,15 @@ const narrowing = (url: URL, me: string): Pick<ReadQuery, "to" | "channel" | "la
   }),
 });
 
-const messages = async (request: Request, url: URL, home: Home, room: string, me: string): Promise<Response> => {
+const messages = async (
+  request: Request,
+  url: URL,
+  home: Home,
+  room: string,
+  me: string,
+  /** Asked again after every wait: someone removed meanwhile hears nothing more. */
+  stillIn: () => Promise<boolean>,
+): Promise<Response> => {
   const param = (name: string): string | undefined => url.searchParams.get(name) ?? undefined;
   const filters: ReadQuery = { ...narrowing(url, me), open: param("open") === "true", re: param("re") };
   const streaming = request.headers.get("accept")?.includes("text/event-stream") ?? false;
@@ -442,14 +508,14 @@ const messages = async (request: Request, url: URL, home: Home, room: string, me
     const encoder = new TextEncoder();
     let page = first.value;
     const stream = new ReadableStream<Uint8Array>({
-      // Headers are held back until the first bytes, so a client would wait on a quiet room without this.
+      // WORKAROUND: headers are held back until the first bytes, so a client would wait on a quiet room without this.
       start: (controller) => controller.enqueue(encoder.encode(": connected\n\n")),
       async pull(controller) {
-        while (page.messages.length === 0 && !request.signal.aborted) {
-          page = await settle(home, filters, page, KEEP_ALIVE_MS, request.signal);
+        while (page.messages.length === 0 && !request.signal.aborted && (await stillIn())) {
+          page = await settle(home, filters, page, KEEP_ALIVE_MS, request.signal, stillIn);
           if (page.messages.length === 0) controller.enqueue(encoder.encode(": waiting\n\n"));
         }
-        if (request.signal.aborted) return controller.close();
+        if (request.signal.aborted || !(await stillIn())) return controller.close();
         for (const message of page.messages)
           controller.enqueue(encoder.encode(`id: ${message.id}\ndata: ${message.json}\n\n`));
         const rest = home.read({ ...filters, after: page.cursor });
@@ -460,7 +526,8 @@ const messages = async (request: Request, url: URL, home: Home, room: string, me
   }
 
   const wait = waitSeconds(request);
-  const page = await settle(home, filters, first.value, wait * 1000, request.signal);
+  const page = await settle(home, filters, first.value, wait * 1000, request.signal, stillIn);
+  if (wait > 0 && !(await stillIn())) return gone();
   const next = new URL(`${room}/messages`);
   for (const [key, value] of url.searchParams)
     if (["open", "re", "to", "channel", "label"].includes(key)) next.searchParams.append(key, value);

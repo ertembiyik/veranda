@@ -1,11 +1,10 @@
-// Builds the npm package in dist/npm, one bundle that runs on Node: `bun scripts/npm.ts`.
 import { copyFileSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { description, license, version } from "../package.json";
 
 const out = "dist/npm";
 rmSync(out, { recursive: true, force: true });
 mkdirSync(out, { recursive: true });
-// Split, so that `bun:sqlite` is loaded only by `serve`: Node cannot load it at all.
+// INVARIANT: split, so that `bun:sqlite` is loaded only by `serve`: Node cannot load it at all.
 const built = await Bun.build({
   entrypoints: ["src/bin.ts"],
   outdir: `${out}/dist`,

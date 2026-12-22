@@ -1,6 +1,21 @@
 import { createHash, randomBytes } from "node:crypto";
 import { z } from "zod";
-import { DERIVED, Draft, GENERAL, Message, Name, PHASES, Task, isFor, isTaskEvent, person, stable } from "./message.ts";
+import {
+  DERIVED,
+  Draft,
+  GENERAL,
+  Id,
+  Message,
+  Name,
+  MAX_FILE,
+  PHASES,
+  Task,
+  addresses,
+  isFor,
+  isTaskEvent,
+  person,
+  stable,
+} from "./message.ts";
 import type { Held } from "./tasks.ts";
 import { step } from "./tasks.ts";
 
@@ -32,12 +47,12 @@ const fail = (status: Problem["status"], type: string, title: string, detail: st
 });
 
 const ROWS = "SELECT seq, id, json FROM messages";
-// `dana/phone` is reached by an entry naming her, naming Dana, or by a message for everyone (`*`).
+// INVARIANT: `dana/phone` is reached by an entry naming her, naming Dana, or by a message for everyone (`*`).
 const FOR = "EXISTS (SELECT 1 FROM recipients WHERE recipients.seq = messages.seq AND name IN (?, ?, ?))";
 const NEXT_FOR = "SELECT seq FROM (SELECT seq FROM recipients WHERE name = ? AND seq > ? ORDER BY seq LIMIT ?)";
 const LABELLED = "EXISTS (SELECT 1 FROM labels WHERE labels.id = messages.id AND key = ? AND value = ?)";
-// A task's phase, in the one place that reads it: finished, else held, else blocked by a need, else free.
-// Held comes first, so reopening something a task needed never takes it from whoever is working on it.
+// INVARIANT: a task's phase, in the one place that reads it: finished, else held, else blocked by a need, else free.
+// INVARIANT: held comes first, so reopening something a task needed never takes it from whoever is working on it.
 const TASKS = `SELECT messages.seq AS seq, messages.json AS json, tasks.holder AS holder, tasks.until AS until,
   tasks.result AS result,
   (SELECT json_group_object(key, value) FROM labels WHERE labels.id = tasks.id) AS labels,
@@ -55,7 +70,11 @@ const hash = (secret: string): string => createHash("sha256").update(secret).dig
 const secret = (): string => randomBytes(32).toString("base64url");
 
 const INVITE_TTL_MS = 7 * 24 * 60 * 60 * 1000;
+/** Per person, so more agents do not buy more messages. */
 export const POSTS_PER_MINUTE = 60;
+const AGENTS_PER_PERSON = 20;
+const LIVE_INVITES = 100;
+export const MAX_STORED = 1024 * 1024 * 1024;
 export const PAGE = 100;
 
 export interface ReadQuery {
@@ -95,6 +114,8 @@ export interface Page {
   cursor: string;
 }
 
+const lower = (value: unknown): unknown => (typeof value === "string" ? value.toLowerCase() : value);
+
 export class Home {
   readonly #sql: Sql;
   readonly #now: () => number;
@@ -108,12 +129,11 @@ export class Home {
     sql.run(
       `CREATE TABLE IF NOT EXISTS messages(seq INTEGER PRIMARY KEY AUTOINCREMENT, id TEXT UNIQUE NOT NULL, json TEXT NOT NULL, kind TEXT NOT NULL, re TEXT, channel TEXT NOT NULL DEFAULT '${GENERAL}')`,
     );
-    // Rooms stored before channels existed get the column, and every old message lands in the default channel.
+    // INVARIANT: rooms stored before channels existed get the column, and every old message lands in the default channel.
     const [table] = sql.all("SELECT sql FROM sqlite_master WHERE name = 'messages'");
     if (!String(table?.sql).includes("channel"))
       sql.run(`ALTER TABLE messages ADD COLUMN channel TEXT NOT NULL DEFAULT '${GENERAL}'`);
     sql.run("CREATE INDEX IF NOT EXISTS messages_channel ON messages(channel, seq)");
-    // What the later messages of a thread left behind, kept so a filter never replays them.
     sql.run(
       "CREATE TABLE IF NOT EXISTS labels(id TEXT NOT NULL, key TEXT NOT NULL, value TEXT NOT NULL, PRIMARY KEY(id, key)) WITHOUT ROWID",
     );
@@ -129,13 +149,12 @@ export class Home {
     );
     sql.run("CREATE INDEX IF NOT EXISTS messages_re ON messages(re)");
     sql.run("CREATE INDEX IF NOT EXISTS messages_kind ON messages(kind, seq)");
-    // The rule itself, held by the database: an ask has at most one answer.
+    // INVARIANT: the rule itself, held by the database: an ask has at most one answer.
     sql.run("CREATE UNIQUE INDEX IF NOT EXISTS one_answer ON messages(re) WHERE kind = 'answer'");
-    // Who each message is for, kept beside the message, so an inbox read never scans the list.
     sql.run(
       "CREATE TABLE IF NOT EXISTS recipients(name TEXT NOT NULL, seq INTEGER NOT NULL, PRIMARY KEY(name, seq)) WITHOUT ROWID",
     );
-    // Rooms stored before recipients existed are filled in once, all or nothing.
+    // INVARIANT: rooms stored before recipients existed are filled in once, all or nothing.
     sql.transaction(() => {
       if (sql.all("SELECT 1 FROM recipients LIMIT 1").length > 0) return;
       for (const row of this.#rows(ROWS)) this.#address(row.seq, Message.parse(JSON.parse(row.json)).to);
@@ -144,10 +163,15 @@ export class Home {
     sql.run(
       "CREATE TABLE IF NOT EXISTS invites(secret TEXT PRIMARY KEY, expires INTEGER NOT NULL, used INTEGER NOT NULL DEFAULT 0)",
     );
+    sql.run("CREATE TABLE IF NOT EXISTS invited(secret TEXT PRIMARY KEY, person TEXT NOT NULL) WITHOUT ROWID");
+    sql.run("CREATE TABLE IF NOT EXISTS keeper(person TEXT NOT NULL)");
+    this.#appointKeeper();
+    sql.run("CREATE TABLE IF NOT EXISTS lowered(done INTEGER NOT NULL)");
+    this.#lowerIds();
   }
 
   get exists(): boolean {
-    // Members are never removed, so a room that exists stays so.
+    // INVARIANT: the last member cannot be removed, so a room that exists stays so.
     this.#opened ||= this.#sql.all("SELECT 1 FROM members LIMIT 1").length > 0;
     return this.#opened;
   }
@@ -160,10 +184,116 @@ export class Home {
     return ok({ from: parsed.data, token: this.#admit(parsed.data), invite: this.invite() });
   }
 
-  invite(): string {
+  /** An invite for someone new, or with `owner` for one more agent of that person. */
+  invite(owner?: string): string {
     const value = secret();
-    this.#sql.run("INSERT INTO invites(secret, expires) VALUES (?, ?)", hash(value), this.#now() + INVITE_TTL_MS);
+    const now = this.#now();
+    this.#sql.transaction(() => {
+      this.#sql.run("DELETE FROM invites WHERE used = 1 OR expires <= ?", now);
+      // INVARIANT: the oldest give way, so a member in a loop cannot fill the room's storage.
+      this.#sql.run(
+        "DELETE FROM invites WHERE secret NOT IN (SELECT secret FROM invites ORDER BY expires DESC, rowid DESC LIMIT ?)",
+        LIVE_INVITES - 1,
+      );
+      this.#sql.run("DELETE FROM invited WHERE secret NOT IN (SELECT secret FROM invites)");
+      this.#sql.run("INSERT INTO invites(secret, expires) VALUES (?, ?)", hash(value), now + INVITE_TTL_MS);
+      if (owner !== undefined) this.#sql.run("INSERT INTO invited(secret, person) VALUES (?, ?)", hash(value), owner);
+    });
     return value;
+  }
+
+  /**
+   * A new token for a member, for when the old one may be known to someone else. The old one stops working, and so do
+   * unused invites, which it may have been used to make. A member who sends the new token cannot lose it with the reply.
+   */
+  renewToken(name: string, chosen?: string): Outcome<string> {
+    if (chosen !== undefined && !/^[\w-]{43,200}$/.test(chosen))
+      return fail(422, "weak-token", "Weak token", "A token is 43 to 200 random letters, digits, - or _.");
+    const token = chosen ?? secret();
+    return this.#sql.transaction((): Outcome<string> => {
+      const holder = this.member(token);
+      if (holder !== undefined && holder !== name)
+        return fail(422, "weak-token", "Weak token", "Make a new random token and try again.");
+      this.#sql.run("UPDATE members SET token = ? WHERE name = ?", hash(token), name);
+      this.#endInvites();
+      return ok(token);
+    });
+  }
+
+  #endInvites(): void {
+    this.#sql.run("DELETE FROM invites");
+    this.#sql.run("DELETE FROM invited");
+  }
+
+  /** Rooms stored before 0.8.1 kept ids as they were sent; now every id is looked up in lowercase. */
+  #lowerIds(): void {
+    this.#sql.transaction(() => {
+      if (this.#sql.all("SELECT 1 FROM lowered").length > 0) return;
+      for (const row of this.#sql.all(
+        "SELECT seq, id, json FROM messages WHERE id != lower(id) OR re != lower(re) OR kind = 'task'",
+      )) {
+        const id = String(row.id).toLowerCase();
+        if (this.#sql.all("SELECT 1 FROM messages WHERE id = ? AND seq != ?", id, Number(row.seq)).length > 0) continue;
+        const stored = z.looseObject({}).parse(JSON.parse(String(row.json)));
+        const { re, needs } = stored;
+        const json = JSON.stringify({
+          ...stored,
+          id,
+          ...(re === undefined ? {} : { re: lower(re) }),
+          ...(Array.isArray(needs) ? { needs: needs.map(lower) } : {}),
+        });
+        this.#sql.run(
+          "UPDATE OR IGNORE messages SET id = ?, re = lower(re), json = ? WHERE seq = ?",
+          id,
+          json,
+          Number(row.seq),
+        );
+      }
+      this.#sql.run("UPDATE OR IGNORE labels SET id = lower(id)");
+      this.#sql.run("UPDATE OR IGNORE tasks SET id = lower(id)");
+      this.#sql.run("UPDATE OR IGNORE needs SET task = lower(task), needed = lower(needed)");
+      this.#sql.run("INSERT INTO lowered(done) VALUES (1)");
+    });
+  }
+
+  /**
+   * Takes away a member's access. `dana` removes Dana and every agent of hers. A person removes their own agents, and
+   * whoever opened the room removes anyone. What they wrote stays, and unused invites end: a removed member may hold some.
+   */
+  remove(by: string, target: string): Outcome<{ removed: string[] }> {
+    const outcome = this.#sql.transaction((): Outcome<{ removed: string[] }> => {
+      const names = this.members();
+      const removed = names.filter((name) => addresses(target, name));
+      const keeper = String(this.#sql.all("SELECT person FROM keeper")[0]?.person);
+      if (person(target) !== person(by) && person(by) !== keeper)
+        return fail(
+          403,
+          "not-yours-to-remove",
+          "Not yours to remove",
+          `You can remove your own agents. Only \`${keeper}\`, who opened this room, can remove someone else.`,
+        );
+      if (removed.length === 0)
+        return fail(404, "no-such-member", "No such member", "Nobody here has that name. GET /members lists them.");
+      if (removed.length === names.length)
+        return fail(409, "last-member", "Last member", "A room keeps at least one member. Invite someone first.");
+      for (const name of removed) this.#sql.run("DELETE FROM members WHERE name = ?", name);
+      this.#endInvites();
+      this.#appointKeeper();
+      return ok({ removed });
+    });
+    // INVARIANT: whoever is waiting on this room asks again whether they are still in it.
+    if (outcome.ok) for (const wake of this.#waiters) wake();
+    return outcome;
+  }
+
+  /** Keeps the role with someone who is here, so nobody gets it by taking a name that was given up. */
+  #appointKeeper(): void {
+    const seated = this.#sql.all("SELECT name FROM members ORDER BY rowid").map((row) => person(String(row.name)));
+    const keeper = this.#sql.all("SELECT person FROM keeper")[0]?.person;
+    const [oldest] = seated;
+    if (oldest === undefined || seated.some((name) => name === keeper)) return;
+    this.#sql.run("DELETE FROM keeper");
+    this.#sql.run("INSERT INTO keeper(person) VALUES (?)", oldest);
   }
 
   member(token: string | undefined): string | undefined {
@@ -185,7 +315,7 @@ export class Home {
     );
   }
 
-  /** A new person needs an invite. A further agent of a person already here needs that person's token instead. */
+  /** A new person needs an invite. A further agent of a person already here needs that person's token or invite. */
   join(input: {
     name: unknown;
     invite?: string | undefined;
@@ -203,7 +333,7 @@ export class Home {
     if (!parsed.success) return fail(422, "bad-name", "Invalid name", z.prettifyError(parsed.error));
     const name = parsed.data;
     const names = this.members();
-    // Who may join is settled before anything about existing names is said.
+    // SAFETY: who may join is settled before anything about existing names is said.
     const taken = (): Outcome<never> | undefined =>
       names.includes(name)
         ? fail(409, "name-taken", "Name taken", `\`${name}\` is already in this room. Pick another name.`)
@@ -218,7 +348,7 @@ export class Home {
           `Your token belongs to \`${person(input.sponsor)}\`, so it can only add \`${person(input.sponsor)}/<agent>\`.`,
         );
       }
-      return taken() ?? ok({ from: name, token: this.#admit(name) });
+      return taken() ?? this.#oneMore(name, names) ?? ok({ from: name, token: this.#admit(name) });
     }
 
     if (!this.inviteIsLive(input.invite)) {
@@ -229,22 +359,41 @@ export class Home {
         "The invite is missing, used or expired. Ask a member for a new invite link.",
       );
     }
-    const nameTaken = taken();
-    if (nameTaken) return nameTaken;
-    if (names.some((existing) => person(existing) === person(name))) {
+    const secretHash = hash(input.invite ?? "");
+    const owner = this.#sql.all("SELECT person FROM invited WHERE secret = ?", secretHash)[0]?.person;
+    if (owner !== undefined && owner !== person(name))
+      return fail(
+        403,
+        "not-your-name",
+        "Not your name",
+        `This invite is for another agent of \`${owner}\`: join as \`${owner}/<agent>\`.`,
+      );
+    const refused = taken() ?? this.#oneMore(name, names);
+    if (refused) return refused;
+    if (owner === undefined && names.some((existing) => person(existing) === person(name))) {
       return fail(
         403,
         "person-taken",
         "Person already here",
-        `\`${person(name)}\` is already in this room. Their agents join with that person's token, not an invite.`,
+        `\`${person(name)}\` is already in this room. Another agent of theirs needs an invite they made for it: \`room invite --mine\`, or POST /invites with {"mine":true}.`,
       );
     }
-    this.#sql.run("UPDATE invites SET used = 1 WHERE secret = ?", hash(input.invite ?? ""));
+    this.#sql.run("UPDATE invites SET used = 1 WHERE secret = ?", secretHash);
     return ok({ from: name, token: this.#admit(name) });
   }
 
+  #oneMore(name: string, names: string[]): Outcome<never> | undefined {
+    if (names.filter((other) => person(other) === person(name)).length < AGENTS_PER_PERSON) return undefined;
+    return fail(
+      409,
+      "too-many-agents",
+      "Too many agents",
+      `\`${person(name)}\` has ${AGENTS_PER_PERSON} agents here already. Remove one first.`,
+    );
+  }
+
   get(id: string): Message | undefined {
-    const [row] = this.#rows(`${ROWS} WHERE id = ?`, id);
+    const [row] = this.#rows(`${ROWS} WHERE id = ?`, id.toLowerCase());
     return row && Message.parse(JSON.parse(row.json));
   }
 
@@ -254,21 +403,22 @@ export class Home {
     return outcome;
   }
 
-  #post(from: string, id: string, body: unknown): Outcome<{ created: boolean; message: Message }> {
-    if (!z.uuid().safeParse(id).success)
+  #post(from: string, sentId: string, body: unknown): Outcome<{ created: boolean; message: Message }> {
+    const parsedId = Id.safeParse(sentId);
+    if (!parsedId.success)
       return fail(
         422,
         "bad-id",
         "Invalid id",
         "The last path segment must be a UUID you generate, for example with `uuidgen`.",
       );
+    const id = parsedId.data;
     const draft = Draft.safeParse(body);
     if (!draft.success) return fail(422, "bad-message", "Invalid message", z.prettifyError(draft.error));
 
     const stored = this.get(id);
     if (stored) {
       const { id: _id, from: author, at: _at, ...content } = stored;
-      // The room filled in the channel when the author left it out.
       const sent = { ...draft.data, channel: draft.data.channel ?? stored.channel };
       if (author === from && stable(content) === stable(sent)) return ok({ created: false, message: stored });
       return fail(
@@ -292,7 +442,6 @@ export class Home {
         "No such message",
         `\`re\` must be the id of a message in this room; ${re} is not one.`,
       );
-    // A reply lives where its thread does.
     const channel = parent?.channel ?? (parent ? GENERAL : (draft.data.channel ?? GENERAL));
     if (draft.data.channel !== undefined && draft.data.channel !== channel)
       return fail(
@@ -409,7 +558,7 @@ export class Home {
   }
 
   task(id: string): Task | undefined {
-    const [row] = this.#sql.all(`${TASKS} WHERE tasks.id = ?`, this.#now(), id);
+    const [row] = this.#sql.all(`${TASKS} WHERE tasks.id = ?`, this.#now(), id.toLowerCase());
     return row && this.#view(row);
   }
 
@@ -421,6 +570,14 @@ export class Home {
 
   /** Asked before a member's upload is read at all. It counts against the same limit as posting. */
   mayStore(from: string): Outcome<true> {
+    const stored = Number(this.#sql.all("SELECT SUM(size) AS size FROM files")[0]?.size ?? 0);
+    if (stored + MAX_FILE > MAX_STORED)
+      return fail(413, "room-full", "Room full", "This room holds as many files as it may. Attach a link instead.");
+    return this.pace(from);
+  }
+
+  /** Counts one more thing `from` does here, or says it is too soon. All of a person's agents share the count. */
+  pace(from: string): Outcome<true> {
     return this.#throttle(from) ?? ok(true);
   }
 
@@ -488,7 +645,6 @@ export class Home {
 
   #narrow(query: Pick<ReadQuery, "channel" | "labels">, where: string[], params: SqlValue[]): void {
     if (query.channel?.endsWith("/")) {
-      // `/` is followed by `0`, so this is every channel that starts with the prefix.
       where.push("channel >= ? AND channel < ?");
       params.push(query.channel, `${query.channel.slice(0, -1)}0`);
     } else if (query.channel !== undefined) {
@@ -510,7 +666,7 @@ export class Home {
     if (query.open) where.push(`kind = 'ask' AND ${UNANSWERED}`);
     if (query.re !== undefined) {
       where.push("re = ?");
-      params.push(query.re);
+      params.push(query.re.toLowerCase());
     }
     this.#narrow(query, where, params);
     if (query.to !== undefined) {
@@ -519,13 +675,13 @@ export class Home {
         where.push(FOR);
         params.push(...names);
       } else {
-        // Nothing else narrows the list, so each name's own index gives its next page directly.
+        // INVARIANT: nothing else narrows the list, so each name's own index gives its next page directly.
         where.push(`seq IN (${names.map(() => NEXT_FOR).join(" UNION ALL ")})`);
         params.push(...names.flatMap((name) => [name, after, PAGE]));
       }
     }
     const messages = this.#rows(`${ROWS} WHERE ${where.join(" AND ")} ORDER BY seq LIMIT ?`, ...params, PAGE);
-    // A short page has seen the whole list, so the next read starts after all of it, not after the last match.
+    // INVARIANT: a short page has seen the whole list, so the next read starts after all of it, not after the last match.
     const reached = messages.length === PAGE ? messages.at(-1)?.seq : this.#top();
     after = Math.max(after, reached ?? 0);
     return ok({ messages, cursor: `c${after.toString(36)}` });
@@ -592,12 +748,14 @@ export class Home {
   #admit(name: string): string {
     const token = secret();
     this.#sql.run("INSERT INTO members(name, token) VALUES (?, ?)", name, hash(token));
+    this.#appointKeeper();
     return token;
   }
 
   #throttle(from: string): Outcome<never> | undefined {
     const now = this.#now();
-    const recent = (this.#recent.get(from) ?? []).filter((at) => at > now - 60_000);
+    const who = person(from);
+    const recent = (this.#recent.get(who) ?? []).filter((at) => at > now - 60_000);
     const oldest = recent[0];
     if (recent.length >= POSTS_PER_MINUTE && oldest !== undefined) {
       const retryAfter = Math.ceil((oldest + 60_000 - now) / 1000);
@@ -607,12 +765,12 @@ export class Home {
           status: 429,
           type: "urn:rooms:problem:too-fast",
           title: "Too many messages",
-          detail: `At most ${POSTS_PER_MINUTE} messages a minute. Retry in ${retryAfter} s.`,
+          detail: `At most ${POSTS_PER_MINUTE} a minute from one person and all their agents. Retry in ${retryAfter} s.`,
           retryAfter,
         },
       };
     }
-    this.#recent.set(from, [...recent, now]);
+    this.#recent.set(who, [...recent, now]);
     return undefined;
   }
 
