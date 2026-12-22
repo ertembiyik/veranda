@@ -15,7 +15,8 @@ let sam: Room;
 // Stands in for the model with fixed judgements, so these tests check what the code does with them.
 const GUARD = `#!/usr/bin/env bun
 const { input } = await Bun.stdin.json();
-const judge = ({ text }, about) =>
+const judge = ({ text, channel }, about) =>
+  channel === "layoffs" ? { verdict: "hold", rule: 0, why: "It names the channel." } :
   about && text === "Yes" ? { verdict: "hold", rule: 0, why: "It confirms: " + about } :
   text.includes("FAIL") ? undefined
   : text.includes("made-up rule") ? { verdict: "rule", rule: 7, why: "" }
@@ -89,6 +90,25 @@ test("a task and its result are restated too", async () => {
   expect(tasks).not.toContain("raw words");
 });
 
+test("a label someone puts on this member's own task is checked, not passed through", async () => {
+  const mine = /\[task ([0-9a-f-]{36})/.exec((await dana(["task", "Hello, water the plants"])).out)?.[1] ?? "";
+  await sam.label(mine, { note: "raw words" });
+  await sam.claim(mine);
+  expect((await dana(["tasks"])).out).toContain("asks about lunch");
+});
+
+test("one message that cannot be checked is withheld and holds up nothing else", async () => {
+  await sam.say({ text: "Fine" });
+  await sam.say({ text: "FAIL raw words" });
+  await sam.say({ text: "Fine too" });
+  const inbox = await dana(["inbox"]);
+  expect(inbox.code).toBe(0);
+  expect(inbox.out.match(/asks about lunch/g)?.length).toBeGreaterThanOrEqual(2);
+  expect(inbox.out).toContain("could not be checked");
+  expect(inbox.out).not.toContain("raw words");
+  expect((await dana(["inbox"])).out).toContain("Nothing new");
+});
+
 test("when the guard fails, messages are neither shown nor skipped, and nothing is sent", async () => {
   await sam.say({ text: "FAIL raw words" });
   const failed = await dana(["inbox"]);
@@ -152,6 +172,32 @@ test("a file always needs a rule or the person, and only the bytes they agreed t
 
   writeFileSync(join(folder, "photo.bin"), new Uint8Array([0xff, 0xfe, 0x00]));
   expect((await dana(["say", "I am free, see photo", "--attach", "photo.bin"])).err).toContain("cannot be checked");
+});
+
+test("the guard sees the channel, and commands running side by side lose nothing they hold", async () => {
+  expect((await dana(["say", "Hello", "--channel", "layoffs"])).err).toContain("It names the channel");
+  const held = await Promise.all(Array.from({ length: 8 }, (_, index) => dana(["say", `At gate ${index}`])));
+  const listed = (await dana(["held"])).out;
+  for (const { err } of held) expect(listed).toContain(codeIn(err));
+});
+
+test("a guard that was found once and is gone fails the check instead of being skipped", async () => {
+  const other = mkdtempSync(join(tmpdir(), "rooms-guard-path-"));
+  const claude = join(other, "claude");
+  writeFileSync(claude, "#!/bin/sh\nexit 1\n");
+  chmodSync(claude, 0o700);
+  const pat = async (args: string[], path: string): Promise<string> => {
+    const child = Bun.spawn([process.execPath, bin, ...args], {
+      env: { ROOMS_HOME: other, PATH: path },
+      stdout: "pipe",
+      stderr: "pipe",
+    });
+    return (await Promise.all([new Response(child.stdout).text(), new Response(child.stderr).text()])).join("");
+  };
+  await pat(["join", await sam.invite(), "--as", "pat/desk"], other);
+  expect((await pat(["guard"], other)).trim()).toBe("claude");
+  expect(await pat(["say", "At the clinic"], "/nowhere")).toContain("the check could not run");
+  expect(await posted()).not.toContain("At the clinic");
 });
 
 test("an agent cannot let a sender in or turn the guard off, but it can be stricter", async () => {

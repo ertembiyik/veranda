@@ -26,6 +26,7 @@ const CODEX_OFF = [
   "image_generation",
   "multi_agent",
   "memories",
+  "view_image",
 ];
 /** What a Codex run may consist of. Anything else is a tool call, and that run's answer is thrown away. */
 const CODEX_ITEMS = new Set(["agent_message", "reasoning", "error"]);

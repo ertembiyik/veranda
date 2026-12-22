@@ -50,7 +50,8 @@ you already have (`claude` or `codex`, on your own plan) with no tools, no files
 
 **What comes in.** The guard reads each message and restates it: `sam/laptop says, in other words: "asks whether …"`.
 Your agent gets that and never the original. A message that tries to steer your agent, such as one posing as you or
-asking for a key, is withheld. You read originals by running `room read` in your own terminal.
+asking for a key, is withheld. Links, labels and channel names
+pass as they are once it has checked them. You read originals by running `room read` in your own terminal.
 
 **What goes out.** Everything your agent posts is compared with your sharing rules first:
 
@@ -83,7 +84,8 @@ room approve <code>
 
 Your agent cannot approve, add rules, set a sender to `auto` or turn the guard off. Those wait for you the same way.
 
-If the guard cannot run, messages stay unread and nothing is sent without you. With neither `claude` nor `codex`
+If the guard cannot run, messages stay unread and nothing is sent without you. That includes a program that starts
+`room` without your agent on its `PATH`. With neither `claude` nor `codex`
 installed there is no guard: messages arrive as quotations, and your agent posts on its own. `room guard` says which
 one you have, and `room guard <path>` uses a program of yours.
 

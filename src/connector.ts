@@ -1,12 +1,23 @@
 import { createHash, randomInt } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, realpathSync, renameSync, writeFileSync } from "node:fs";
+import {
+  closeSync,
+  existsSync,
+  mkdirSync,
+  openSync,
+  readFileSync,
+  realpathSync,
+  renameSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, extname, join, relative, sep } from "node:path";
 import { z } from "zod";
 import type { Page, Send } from "./client.ts";
 import { Room, RoomError } from "./client.ts";
 import type { Outgoing } from "./guard.ts";
-import { Digest, digestKey, objection, restate, restated } from "./guard.ts";
+import { Digest, UNREAD, byOthers, digestKey, objection, restate, restated } from "./guard.ts";
 import type { Message, Task } from "./message.ts";
 import { KINDS, person } from "./message.ts";
 import { detected } from "./model.ts";
@@ -94,7 +105,31 @@ const write = (path: string, value: unknown): void => {
   writeFileSync(draft, `${JSON.stringify(value, null, 2)}\n`, { mode: 0o600 });
   renameSync(draft, path);
 };
-const save = (state: State): void => write(statePath(), state);
+
+const LOCK_STALE_MS = 10_000;
+/** Hooks, the MCP server and commands run side by side, so each reads and writes what is saved here on its own turn. */
+const alone = <T>(work: () => T): T => {
+  const lock = home("lock");
+  mkdirSync(dirname(lock), { recursive: true, mode: 0o700 });
+  for (;;) {
+    try {
+      closeSync(openSync(lock, "wx", 0o600));
+      break;
+    } catch (error) {
+      if (!(error instanceof Error && "code" in error && error.code === "EEXIST")) throw error;
+      // Whoever left it this long ago is gone: nothing is held longer than one read and one write.
+      const since = statSync(lock, { throwIfNoEntry: false })?.mtimeMs ?? Date.now();
+      if (Date.now() - since > LOCK_STALE_MS) rmSync(lock, { force: true });
+      else Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20);
+    }
+  }
+  try {
+    return work();
+  } finally {
+    rmSync(lock, { force: true });
+  }
+};
+const change = (next: (state: State) => State): void => alone(() => write(statePath(), next(load())));
 
 const digests = (): Record<string, Digest> => {
   try {
@@ -228,10 +263,11 @@ export class Connector {
   }
 
   static remember(alias: string, seat: { url: string; token: string; from: string }): Connector {
-    Connector.mustBeFree(alias);
-    const state = load();
     const stored = Seat.parse(seat);
-    save({ ...state, current: alias, rooms: { ...state.rooms, [alias]: stored } });
+    change((state) => {
+      Connector.mustBeFree(alias);
+      return { ...state, current: alias, rooms: { ...state.rooms, [alias]: stored } };
+    });
     return new Connector(alias, stored);
   }
 
@@ -266,7 +302,7 @@ export class Connector {
     while (page.messages.length > 0 && theirs(page).length === 0) page = await this.room.read(page.next);
     // Restated before the place moves, so a guard that fails loses nothing.
     const messages = await this.digest(theirs(page));
-    if (page.next !== seat.next) this.#update({ next: page.next });
+    if (page.next !== seat.next) this.#update(() => ({ next: page.next }));
     return messages;
   }
 
@@ -275,14 +311,24 @@ export class Connector {
     const seat = this.#seat();
     for await (const page of this.room.follow(await this.room.tail(seat.next ?? "?to=me", signal), signal)) {
       const messages = page.messages.filter((message) => message.from !== seat.from);
-      if (messages.length > 0) yield await this.digest(messages);
+      if (messages.length === 0) continue;
+      // What could not be checked stays in the inbox, which says so; the session keeps following the room.
+      const checked = await this.digest(messages).catch((error: unknown) => {
+        if (error instanceof Refused) return [];
+        throw error;
+      });
+      if (checked.length > 0) yield checked;
     }
   }
 
   /** Who runs the guard here, or nothing when there is none. */
   get guard(): string | undefined {
     const { guard } = load();
-    return guard === "off" ? undefined : (guard ?? detected());
+    if (guard !== undefined) return guard === "off" ? undefined : guard;
+    const found = detected();
+    // Kept once found, so a program started without it on its PATH fails the check instead of skipping it.
+    if (found !== undefined) change((state) => ({ guard: found, ...state }));
+    return found;
   }
 
   /** Other members' messages as this member's agent may see them: restated when there is a guard. */
@@ -290,23 +336,28 @@ export class Connector {
     const runner = this.guard;
     if (runner === undefined) return messages;
     const me = this.from;
-    const theirs = messages.filter((message) => message.from !== me || ("result" in message && message.result));
-    if (theirs.length === 0) return messages;
     const known = digests();
-    const fresh = theirs.filter((message) => known[digestKey(message)] === undefined);
+    const theirs = new Set(messages.filter((message) => byOthers(message, me)));
+    const fresh = [...theirs].filter((message) => known[digestKey(message)] === undefined);
     if (fresh.length > 0) {
-      const made = await restate(runner, fresh).catch((error: unknown) => {
-        throw new Refused(
-          `${fresh.length} message(s) could not be checked, so they are not shown (${error instanceof Error ? error.message : String(error)}). Try again. Your person can read them with \`room read\` in a terminal.`,
-        );
+      const { failed, why } = await restate(runner, fresh, (made) => {
+        Object.assign(known, made);
+        alone(() => {
+          const all = Object.entries({ ...digests(), ...made });
+          write(digestsPath(), Object.fromEntries(all.slice(-DIGESTS_KEPT)));
+        });
       });
-      Object.assign(known, made);
-      write(digestsPath(), Object.fromEntries(Object.entries(known).slice(-DIGESTS_KEPT)));
+      // When nothing at all could be read the guard itself is down; otherwise one message must not hold up the rest.
+      if (failed.length === theirs.size)
+        throw new Refused(
+          `${failed.length} message(s) could not be checked, so they are not shown (${why}). Try again. Your person can read them with \`room read\` in a terminal.`,
+        );
     }
     return messages.map((message) => {
+      if (!theirs.has(message)) return message;
       const digest = known[digestKey(message)];
-      if (!digest || !theirs.includes(message)) return message;
-      const safe = restated(message, digest);
+      const safe = restated(message, digest ?? { says: UNREAD, result: "", steers: true });
+      if (!digest) safe.text = UNREAD;
       digested.add(safe);
       return safe;
     });
@@ -351,6 +402,7 @@ export class Connector {
         kind,
         text: input.text,
         to: input.to,
+        channel: input.channel,
         labels: input.labels,
         attachments: links,
         files: files.map(({ path, bytes }) => ({ name: basename(path), ...textIn(bytes) })),
@@ -378,9 +430,10 @@ export class Connector {
 
   /** Taking a rule away needs nobody's leave. */
   forbid(number: number): void {
-    const { rules } = this.#seat();
-    if (rules[number - 1] === undefined) throw new Refused(`There is no rule ${number}. \`room rules\` lists them.`);
-    this.#update({ rules: rules.toSpliced(number - 1, 1) });
+    this.#update(({ rules }) => {
+      if (rules[number - 1] === undefined) throw new Refused(`There is no rule ${number}. \`room rules\` lists them.`);
+      return { rules: rules.toSpliced(number - 1, 1) };
+    });
   }
 
   get rules(): string[] {
@@ -396,9 +449,10 @@ export class Connector {
   }
 
   drop(code: string): void {
-    const { [code]: dropped, ...held } = this.#seat().held;
-    if (!dropped) throw new Refused(`Nothing is held as ${code}.`);
-    this.#update({ held });
+    this.#update(({ held: { [code]: dropped, ...held } }) => {
+      if (!dropped) throw new Refused(`Nothing is held as ${code}.`);
+      return { held };
+    });
   }
 
   /** Does what was held as `code`, in whichever saved room holds it. Call it only when the person themselves asked. */
@@ -495,8 +549,10 @@ export class Connector {
     const letters = "abcdefghjkmnpqrstuvwxyz23456789";
     const code = Array.from({ length: 6 }, () => letters[randomInt(letters.length)]).join("");
     const now = Date.now();
-    const recent = Object.entries(this.#seat().held).filter(([, held]) => held.at > now - HELD_FOR_MS);
-    this.#update({ held: { ...Object.fromEntries(recent), [code]: { at: now, act } } });
+    this.#update(({ held }) => {
+      const recent = Object.entries(held).filter(([, entry]) => entry.at > now - HELD_FOR_MS);
+      return { held: { ...Object.fromEntries(recent), [code]: { at: now, act } } };
+    });
     return new HeldBack(why, code, describe(act));
   }
 
@@ -506,13 +562,9 @@ export class Connector {
   }
 
   #apply(act: Exclude<Act, { do: "post" | "claim" }>): string {
-    const { policy, rules } = this.#seat();
-    if (act.do === "allow") this.#update({ rules: [...rules, act.rule] });
-    else if (act.do === "policy") this.#update({ policy: { ...policy, [act.sender]: act.policy } });
-    else {
-      const { guard: _guard, ...state } = load();
-      save(act.guard === "auto" ? state : { ...state, guard: act.guard });
-    }
+    if (act.do === "allow") this.#update(({ rules }) => ({ rules: [...rules, act.rule] }));
+    else if (act.do === "policy") this.#update(({ policy }) => ({ policy: { ...policy, [act.sender]: act.policy } }));
+    else change(({ guard: _guard, ...state }) => (act.guard === "auto" ? state : { ...state, guard: act.guard }));
     return `Done: ${describe(act)}`;
   }
 
@@ -536,7 +588,7 @@ export class Connector {
       attachments.push(await this.room.upload(bytes, { name: basename(path), ...(type ? { type } : {}) }));
     }
     const message = await this.room.put({ ...draft, kind, ...(attachments.length > 0 ? { attachments } : {}) });
-    if (kind === "ask") this.#update({ asked: [...this.#seat().asked, Date.now()].slice(-ASKS_PER_HOUR) });
+    if (kind === "ask") this.#update(({ asked }) => ({ asked: [...asked, Date.now()].slice(-ASKS_PER_HOUR) }));
     return message;
   }
 
@@ -546,10 +598,11 @@ export class Connector {
     return seat;
   }
 
-  #update(change: Partial<Seat>): void {
-    const state = load();
-    const seat = state.rooms[this.#alias];
-    if (!seat) throw new Refused(`The room \`${this.#alias}\` was removed from this machine.`);
-    save({ ...state, rooms: { ...state.rooms, [this.#alias]: { ...seat, ...change } } });
+  #update(next: (seat: Seat) => Partial<Seat>): void {
+    change((state) => {
+      const seat = state.rooms[this.#alias];
+      if (!seat) throw new Refused(`The room \`${this.#alias}\` was removed from this machine.`);
+      return { ...state, rooms: { ...state.rooms, [this.#alias]: { ...seat, ...next(seat) } } };
+    });
   }
 }
