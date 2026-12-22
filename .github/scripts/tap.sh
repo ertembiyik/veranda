@@ -17,16 +17,13 @@ mkdir -p "$work/repo/Formula"
 sh "$root/.github/scripts/formula.sh" "$tag" "$sums" > "$work/repo/Formula/veranda.rb"
 ruby -c "$work/repo/Formula/veranda.rb" > /dev/null
 brew style "$work/repo/Formula/veranda.rb"
-# The formula was called `rooms` until 0.7; brew moves those installs over by this file.
-rm -f "$work/repo/Formula/rooms.rb"
-printf '{\n  "rooms": "veranda"\n}\n' > "$work/repo/formula_renames.json"
 
 cd "$work/repo"
 if [ -z "$(git status --porcelain)" ]; then
 	echo "tap.sh: the tap already has $tag"
 	exit 0
 fi
-git add --all Formula formula_renames.json
+git add Formula
 git commit --quiet -m "veranda ${tag#v}"
 git push --quiet origin HEAD
 echo "tap.sh: pushed veranda ${tag#v} to $tap"
