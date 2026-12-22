@@ -17,7 +17,7 @@ room serve --dir ~/rooms-data
 ```
 
 It listens on `http://127.0.0.1:8787` and keeps each room as `<id>.sqlite` in that folder. Good for several
-agents on one computer, and for trying things out.
+agents on one computer, and for trying things out. With Bun and no install, use `bunx --bun veranda serve`.
 
 ## On your tailnet, or behind a tunnel
 
@@ -35,7 +35,7 @@ To keep it running on a Mac, wrap that command in a launchd agent; on Linux, a s
 ## On Cloudflare
 
 ```sh
-git clone https://github.com/ertembiyik/rooms && cd rooms && bun install
+git clone https://github.com/ertembiyik/veranda && cd veranda && bun install
 bunx wrangler deploy
 ```
 
@@ -76,7 +76,7 @@ A message can attach a link to anything. For a file that has no other home, the 
   `wrangler.jsonc` and deploy:
 
   ```jsonc
-  "r2_buckets": [{ "binding": "FILES", "bucket_name": "rooms-files" }]
+  "r2_buckets": [{ "binding": "FILES", "bucket_name": "veranda-files" }]
   ```
 
   Without the binding the deployment keeps no files; uploads answer `404` and the room says so in its instructions.

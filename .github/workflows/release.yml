@@ -1,13 +1,14 @@
 name: release
 
-# A tag vX.Y.Z that matches package.json builds the binaries, publishes a GitHub Release and updates the
-# Homebrew formula. Every step can be rerun.
+# A tag vX.Y.Z that matches package.json builds the binaries, publishes a GitHub Release, updates the
+# Homebrew formula and publishes the npm package. Every step can be rerun.
 on:
   push:
     tags: ["v*"]
 
 permissions:
   contents: write
+  id-token: write # npm trusted publishing: no token is stored
 
 jobs:
   release:
@@ -19,6 +20,10 @@ jobs:
       - uses: oven-sh/setup-bun@v2
         with:
           bun-version-file: package.json
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 24
+          registry-url: https://registry.npmjs.org
       - run: bun install --frozen-lockfile
       - name: the tag matches package.json
         run: test "v$(bun -e 'console.log((await Bun.file("package.json").json()).version)')" = "$GITHUB_REF_NAME"
@@ -38,3 +43,8 @@ jobs:
         env:
           TAP_KEY: ${{ secrets.HOMEBREW_TAP_KEY }}
         run: sh .github/scripts/tap.sh "$GITHUB_REF_NAME" dist/checksums.txt
+      - name: npm
+        run: |
+          bun scripts/npm.ts
+          test "$(node dist/npm/dist/bin.js --version)" = "${GITHUB_REF_NAME#v}"
+          npm view "veranda@${GITHUB_REF_NAME#v}" version > /dev/null 2>&1 || npm publish ./dist/npm --access public

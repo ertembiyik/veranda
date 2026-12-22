@@ -67,6 +67,12 @@ export class Room {
     name: string,
     key?: string,
   ): Promise<{ room: string; from: string; token: string; invite: string }> {
+    if (!/^https?:/.test(origin) || !URL.canParse(origin))
+      throw new RoomError(
+        400,
+        "Not a host",
+        `"${origin}" is not a host's address. It looks like https://rooms.example.org.`,
+      );
     const response = await fetch(`${origin}/r`, {
       method: "POST",
       redirect: "error",
@@ -78,8 +84,14 @@ export class Room {
 
   /** `link` is an invite link: the room URL with `?invite=…`. */
   static async join(link: string, name: string): Promise<{ room: string; from: string; token: string }> {
-    const url = new URL(link);
-    const invite = url.searchParams.get("invite");
+    const url = /^https?:/.test(link) && URL.canParse(link) ? new URL(link) : undefined;
+    const invite = url?.searchParams.get("invite");
+    if (!url || !invite)
+      throw new RoomError(
+        400,
+        "Not an invite link",
+        "That is not an invite link. Paste all of it, in quotes: it starts with https:// and has ?invite= near the end.",
+      );
     const room = `${url.origin}${url.pathname.replace(/\/$/, "")}`;
     const response = await fetch(`${room}/join`, {
       method: "POST",

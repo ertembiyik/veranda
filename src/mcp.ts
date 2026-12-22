@@ -21,7 +21,7 @@ const reply = async (
 /** The CLI's verbs as tools. */
 export const serveMcp = async (connector: Connector): Promise<void> => {
   const server = new McpServer(
-    { name: "rooms", version },
+    { name: "veranda", version },
     {
       // Claude Code shows `notifications/claude/channel` events to the model; other clients ignore them.
       capabilities: { experimental: { "claude/channel": {} } },

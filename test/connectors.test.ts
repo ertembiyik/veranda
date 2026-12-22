@@ -269,3 +269,11 @@ test("joining a second room does not overwrite the first one's saved token", asy
   expect((await room("sam", "members")).out).toContain("dana/phone");
   expect((await room("sam", "create", server.origin, "--as", "sam/laptop", "--alias", "other")).code).toBe(0);
 });
+
+test("a link that is not an invite is refused in words", async () => {
+  for (const link of ["", "rooms.example.org/r/1", `${server.origin}/r/1`]) {
+    const refused = await room("dana", "join", link, "--as", "dana/tablet", "--alias", "other");
+    expect(refused.code).toBe(1);
+    expect(refused.err).toStartWith("room: That is not an invite link.");
+  }
+});

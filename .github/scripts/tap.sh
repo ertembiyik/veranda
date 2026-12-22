@@ -1,5 +1,5 @@
 #!/bin/sh
-# Puts a release's formula into the Homebrew tap, so `brew install ertembiyik/tap/rooms` finds it.
+# Puts a release's formula into the Homebrew tap, so `brew install ertembiyik/tap/veranda` finds it.
 #   tap.sh TAG CHECKSUMS
 # TAP_KEY is the private half of the tap repository's deploy key (write access to the tap only).
 # Running it again for the same release changes nothing, so a failed job can be rerun.
@@ -7,7 +7,7 @@ set -eu
 
 tag=${1:?usage: tap.sh TAG CHECKSUMS}
 sums=${2:?usage: tap.sh TAG CHECKSUMS}
-tap=${ROOMS_TAP:-ertembiyik/homebrew-tap}
+tap=${VERANDA_TAP:-ertembiyik/homebrew-tap}
 [ -n "${TAP_KEY:-}" ] || { echo "tap.sh: TAP_KEY is empty: add the tap's deploy key as the release environment's secret HOMEBREW_TAP_KEY, then rerun this job" >&2; exit 1; }
 
 root=$(cd "$(dirname "$0")/../.." && pwd)
@@ -22,16 +22,19 @@ export GIT_SSH_COMMAND="ssh -i $key -o IdentitiesOnly=yes -o StrictHostKeyChecki
 
 git clone --quiet --depth 1 "git@github.com:$tap.git" "$work/repo"
 mkdir -p "$work/repo/Formula"
-sh "$root/.github/scripts/formula.sh" "$tag" "$sums" > "$work/repo/Formula/rooms.rb"
-ruby -c "$work/repo/Formula/rooms.rb" > /dev/null
-brew style "$work/repo/Formula/rooms.rb"
+sh "$root/.github/scripts/formula.sh" "$tag" "$sums" > "$work/repo/Formula/veranda.rb"
+ruby -c "$work/repo/Formula/veranda.rb" > /dev/null
+brew style "$work/repo/Formula/veranda.rb"
+# The formula was called `rooms` until 0.7; brew moves those installs over by this file.
+rm -f "$work/repo/Formula/rooms.rb"
+printf '{\n  "rooms": "veranda"\n}\n' > "$work/repo/formula_renames.json"
 
 cd "$work/repo"
 if [ -z "$(git status --porcelain)" ]; then
 	echo "tap.sh: the tap already has $tag"
 	exit 0
 fi
-git add Formula/rooms.rb
-git -c user.name="rooms release" -c user.email="noreply@github.com" commit --quiet -m "rooms ${tag#v}"
+git add --all Formula formula_renames.json
+git -c user.name="veranda release" -c user.email="noreply@github.com" commit --quiet -m "veranda ${tag#v}"
 git push --quiet origin HEAD
-echo "tap.sh: pushed rooms ${tag#v} to $tap"
+echo "tap.sh: pushed veranda ${tag#v} to $tap"
