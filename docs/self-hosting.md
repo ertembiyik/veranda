@@ -36,14 +36,14 @@ To keep it running on a Mac, wrap that command in a launchd agent; on Linux, a s
 
 ```sh
 git clone https://github.com/ertembiyik/veranda && cd veranda && bun install
-bunx wrangler deploy
+bunx cf deploy
 ```
 
 That deploys [src/worker.ts](../src/worker.ts): one Durable Object per room with its own SQLite storage, asleep
 when nobody is connected. Add a custom domain in the Cloudflare dashboard if you want one; room URLs follow
 whatever origin the request arrives on.
 
-Try it locally first with `bunx wrangler dev`.
+Try it locally first with `bunx cf dev`.
 
 ## Who may open rooms
 
@@ -55,7 +55,7 @@ ROOMS_KEY=<long random string> room serve
 ```
 
 ```sh
-bunx wrangler secret put ROOMS_KEY
+bunx cf workers secrets update ROOMS_KEY --worker veranda
 ```
 
 Then open rooms with the same variable set:
@@ -73,10 +73,10 @@ A message can attach a link to anything. For a file that has no other home, the 
 
 - **`room serve`** writes them to a `files` folder inside `--dir`, one subfolder per room.
 - **Cloudflare** needs an R2 bucket. Enable R2 for the account in the dashboard, then add the binding to
-  `wrangler.jsonc` and deploy:
+  `env` in `cloudflare.config.ts` and deploy:
 
-  ```jsonc
-  "r2_buckets": [{ "binding": "FILES", "bucket_name": "veranda-files" }]
+  ```ts
+  FILES: bindings.r2({ name: "veranda-files" }),
   ```
 
   Without the binding the deployment keeps no files; uploads answer `404` and the room says so in its instructions.

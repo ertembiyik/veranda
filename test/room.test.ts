@@ -6,7 +6,7 @@ import { z } from "zod";
 import { Room, RoomError } from "../src/client.ts";
 import { serve } from "../src/server.ts";
 
-// ROOMS_ORIGIN points the same tests at another home, such as the Worker under `wrangler dev`.
+// ROOMS_ORIGIN points the same tests at another home, such as the Worker under `cf dev`.
 const remote = process.env["ROOMS_ORIGIN"];
 const dir = mkdtempSync(join(tmpdir(), "rooms-"));
 let server: ReturnType<typeof serve> | undefined;

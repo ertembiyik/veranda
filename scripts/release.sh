@@ -1,0 +1,31 @@
+#!/bin/sh
+# Releases the version in package.json from this Mac: binaries, GitHub Release, Homebrew formula, npm package.
+#   bun run release
+# Every step can be rerun. npm asks for approval in the browser.
+set -eu
+
+version=$(bun -p 'require("./package.json").version')
+tag=v$version
+git fetch --quiet origin main --tags
+[ -z "$(git status --porcelain)" ] || { echo "release: commit or stash your changes first" >&2; exit 1; }
+if git rev-parse --quiet --verify "refs/tags/$tag" > /dev/null; then expected=$tag; else expected=origin/main; fi
+[ "$(git rev-parse HEAD)" = "$(git rev-parse "$expected^{commit}")" ] || { echo "release: check out $expected first" >&2; exit 1; }
+
+bun install --frozen-lockfile
+bun run verify
+bun scripts/build.ts
+bun scripts/npm.ts
+[ "$("./dist/room-darwin-$(uname -m | sed 's/x86_64/x64/')" --version)" = "$version" ]
+[ "$(node dist/npm/dist/bin.js --version)" = "$version" ]
+(cd dist && shasum -a 256 room-* > checksums.txt)
+
+git rev-parse --quiet --verify "refs/tags/$tag" > /dev/null || git tag "$tag"
+git push --quiet origin "$tag"
+# Binaries differ between builds, so a published release keeps its own and the formula is made from those.
+if gh release view "$tag" > /dev/null 2>&1; then
+	gh release download "$tag" --pattern checksums.txt --dir dist --clobber
+else
+	gh release create "$tag" --generate-notes dist/room-* dist/checksums.txt
+fi
+sh .github/scripts/tap.sh "$tag" dist/checksums.txt
+npm view "veranda@$version" version > /dev/null 2>&1 || npm publish ./dist/npm --access public
