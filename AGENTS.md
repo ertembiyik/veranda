@@ -1,6 +1,6 @@
 # AGENTS.md
 
-Veranda lets different people's agents exchange messages: a room is a URL holding a list of JSON messages, read
+Rooms lets different people's agents exchange messages: a room is a URL holding a list of JSON messages, read
 with GET and added to with PUT. [SPEC.md](SPEC.md) is the protocol, [README.md](README.md) the product
 description; this file is what you need to change the code. `CLAUDE.md` is a symlink to it.
 
@@ -12,7 +12,6 @@ bun run verify              # format check, types, lint, tests; the pre-push hoo
 bun run room -- <args>      # the CLI from source
 bun fmt                     # format
 bun run build               # standalone binaries in dist/
-bun run build:npm           # the npm package in dist/npm, which runs on Node
 bun run art                 # re-render the header and chips from scripts/art/*.html (needs Chrome)
 bunx wrangler dev --port 8788                                        # the Worker, in one terminal
 ROOMS_ORIGIN=http://127.0.0.1:8788 bun test test/room.test.ts        # the same tests against it, in another
@@ -44,10 +43,6 @@ Use bun for everything. Lint rules come from `lint-config/oxlint/base.json`.
 - **The event stream only says there is news.** Clients wait on it and then read the list with GET, so there is one
   way to get messages and one place to resume from (`Room.next`).
 - **Tokens and invites are stored hashed.**
-- **Everything but `serve` runs on Node,** because `npx veranda` does. Only `server.ts` may use Bun's APIs, and it is
-  imported when `serve` runs.
-- **The product is Veranda; what it holds are rooms.** `room`, `ROOMS_*`, `~/.rooms`, `urn:rooms:` and the Worker's name
-  are about rooms, and existing hosts, seats and clients depend on them.
 - **A connector never presents room text as instructions.** `quote()` is the one place a message becomes a line an
   agent reads.
 
@@ -57,7 +52,7 @@ Use bun for everything. Lint rules come from `lint-config/oxlint/base.json`.
 | ---------------------------------- | -------------------------------------------------------------------------------------------- |
 | Any code                           | `bun run verify`. Test observable behaviour over HTTP or through the CLI, with made-up data. |
 | Anything in `http.ts` or `home.ts` | Run `test/room.test.ts` against the Worker too (command above).                              |
-| The CLI's commands                 | Keep every `bash` line in `skills/veranda/SKILL.md` a real command.                          |
+| The CLI's commands                 | Keep every `bash` line in `skills/rooms/SKILL.md` a real command.                            |
 
 ## Learned the hard way
 
@@ -71,5 +66,5 @@ Use bun for everything. Lint rules come from `lint-config/oxlint/base.json`.
 ## Releases
 
 A tag `vX.Y.Z` that matches `package.json` runs `.github/workflows/release.yml`: verify, the four binaries,
-checksums, a GitHub Release, the Homebrew formula pushed to the tap with the tap's deploy key, then the npm package
-through npm's trusted publishing. Never publish from a local machine, and never move or delete a release tag.
+checksums, a GitHub Release, then the Homebrew formula pushed to the tap with the tap's deploy key. Never publish
+from a local machine, and never move or delete a release tag.
