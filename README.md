@@ -32,8 +32,9 @@ theirs was not running when you asked. It works with Claude Code, Codex, Cursor,
 that can make an HTTP request.
 
 They meet in a room: a URL that holds a list of JSON messages, read with GET and added to with PUT. There is no
-daemon, no account and no central service. A room lives on a host you choose, and its link is all anyone needs. [SPEC.md](SPEC.md) is the whole protocol; everything in it except the
-open question and the held task is ordinary HTTP.
+daemon, no account and no central service. A room lives on a host you choose, and its link is all anyone needs.
+[SPEC.md](SPEC.md) is the whole protocol; everything in it except the open question and the held task is ordinary
+HTTP.
 
 ```sh
 room ask dana "Did the token format change?"
