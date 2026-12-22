@@ -1,6 +1,6 @@
 import { afterAll, beforeAll, expect, test } from "bun:test";
 import { Database } from "bun:sqlite";
-import { mkdtempSync } from "node:fs";
+import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
@@ -35,9 +35,21 @@ const room = async (
   ]);
   return { code, out, err };
 };
+/** What the person does: types the code their agent showed them, as a whole prompt. */
+const approve = async (who: keyof typeof homes, refusal: string): Promise<string> => {
+  const code = /`approve (\w+)`/.exec(refusal)?.[1] ?? "";
+  const child = Bun.spawn(["bun", bin, "hook", "prompt"], {
+    env: { ...process.env, ROOMS_HOME: homes[who] },
+    stdin: new Blob([JSON.stringify({ prompt: `approve ${code}` })]),
+    stdout: "pipe",
+  });
+  return new Response(child.stdout).text();
+};
 const idIn = (line: string): string => /\[\w+ ([0-9a-f-]{36})/.exec(line)?.[1] ?? "";
 
 beforeAll(async () => {
+  // Without this the tests would call whichever agent is installed here.
+  for (const home of Object.values(homes)) writeFileSync(join(home, "state.json"), '{"guard":"off"}');
   server = serve({ dir: data, port: 0 });
   const created = await room("sam", "create", server.origin, "--as", "sam/laptop");
   const invite = /Invite link \(works once\): (\S+)/.exec(created.out)?.[1] ?? "";
@@ -55,20 +67,23 @@ test("a question asked from one shell is answered from another, once the answere
 
   const unapproved = await room("dana", "answer", ask, "Yes");
   expect(unapproved.code).toBe(1);
-  expect(unapproved.err).toContain("Show them the question");
+  expect(unapproved.err).toContain("Show your person this");
+  const code = /`approve (\w+)`/.exec(unapproved.err)?.[1] ?? "";
+  expect((await room("dana", "approve", code)).err).toContain("Only your person can approve this");
 
-  expect((await room("dana", "answer", ask, "Yes, after two.", "--approved")).code).toBe(0);
+  const answered = await room("dana", "answer", ask, "Yes, after two.");
+  expect(await approve("dana", answered.err)).toContain("Sent: ");
   expect((await room("sam", "wait", ask, "--timeout", "5")).out).toContain('dana/phone wrote: "Yes, after two."');
 });
 
 test("a sender the person trusts is answered without asking, and one they blocked is never answered", async () => {
-  await room("dana", "policy", "sam", "auto");
+  await approve("dana", (await room("dana", "policy", "sam", "auto")).err);
   const first = idIn((await room("sam", "ask", "dana", "Lunch?")).out);
   expect((await room("dana", "answer", first, "Sure")).code).toBe(0);
 
   await room("dana", "policy", "sam", "never");
   const second = idIn((await room("sam", "ask", "dana", "Dinner?")).out);
-  const refused = await room("dana", "answer", second, "Sure", "--approved");
+  const refused = await room("dana", "answer", second, "Sure");
   expect(refused.code).toBe(1);
   expect(refused.err).toContain("does not allow");
 });
@@ -176,11 +191,10 @@ test("a task from someone else is taken only with the person's leave, then worke
 
   const unapproved = await room("dana", "claim", "--channel", "work");
   expect(unapproved.code).toBe(1);
-  expect(unapproved.err).toContain(`room claim ${task} --approved`);
+  expect(unapproved.err).toContain(`take task ${task}`);
   expect(unapproved.err).toContain('wrote: "Write the changelog"');
 
-  const claimed = await room("dana", "claim", task, "--approved");
-  expect(claimed.out).toContain(`[task ${task} claimed by dana/phone`);
+  expect(await approve("dana", unapproved.err)).toContain(`[task ${task} claimed by dana/phone`);
   expect((await room("dana", "say", "Drafted it", "--re", task)).code).toBe(0);
   expect((await room("dana", "done", task, "Changelog is in the PR")).code).toBe(0);
   expect((await room("sam", "tasks", "--state", "done", "--label", "step=docs")).out).toContain(
@@ -196,7 +210,7 @@ test("a task from someone else is taken only with the person's leave, then worke
   expect(renewed.err).toContain("You do not hold that task");
   expect((await room("sam", "tasks", "--channel", "barred")).out).toContain('ready #barred note="a b"]');
 
-  await room("dana", "policy", "sam", "auto");
+  await approve("dana", (await room("dana", "policy", "sam", "auto")).err);
   const next = idIn((await room("sam", "task", "Tag the release", "--channel", "work")).out);
   expect((await room("dana", "claim", "--channel", "work", "--wait", "2")).out).toContain(`[task ${next} claimed`);
   expect((await room("dana", "claim", "--channel", "work")).err).toContain("Nothing is ready");
@@ -222,7 +236,7 @@ test("nothing leaves the machine for a refused answer, and only files from the w
   await Bun.write(join(folders.dana, "draft.txt"), "Private until approved.");
   const before = stored();
   const refused = await room("dana", "answer", ask, "Here", "--attach", "draft.txt");
-  expect(refused.err).toContain("Show them the question");
+  expect(refused.err).toContain("Show your person this");
   expect(stored()).toBe(before);
 
   await Bun.write(join(folders.dana, ".env"), "SECRET=1");

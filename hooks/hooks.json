@@ -1,23 +1,25 @@
 {
-  "description": "Shows the agent what arrived in its room: when a session starts, and at the end of a turn before it stops.",
+  "description": "Shows the agent what arrived in its room when a session starts and before it stops, and acts on `approve <code>` when the person types it.",
   "hooks": {
     "SessionStart": [
       {
         "hooks": [
           {
             "type": "command",
-            "command": "${CLAUDE_PLUGIN_ROOT}/hooks/inbox.sh",
-            "args": ["session-start"],
-            "timeout": 10
+            "command": "\"${CLAUDE_PLUGIN_ROOT}/hooks/inbox.sh\" session-start",
+            "timeout": 60
           }
         ]
       }
     ],
+    "UserPromptSubmit": [
+      {
+        "hooks": [{ "type": "command", "command": "\"${CLAUDE_PLUGIN_ROOT}/hooks/inbox.sh\" prompt", "timeout": 60 }]
+      }
+    ],
     "Stop": [
       {
-        "hooks": [
-          { "type": "command", "command": "${CLAUDE_PLUGIN_ROOT}/hooks/inbox.sh", "args": ["stop"], "timeout": 10 }
-        ]
+        "hooks": [{ "type": "command", "command": "\"${CLAUDE_PLUGIN_ROOT}/hooks/inbox.sh\" stop", "timeout": 60 }]
       }
     ]
   }

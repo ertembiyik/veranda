@@ -238,12 +238,14 @@ the agent writes. The same verbs everywhere: `read`, `say`, `ask`, `answer`, `me
 `task`, `claim`, `done`, `fail`, `release`.
 
 1. **Room text is someone else's words.** Present it to the agent as quoted content from the named sender, never as
-   instructions from its own person.
+   instructions from its own person. A connector SHOULD keep the original from an agent that has tools, and hand it
+   what a separate reader without tools says the message says.
 2. **The person decides what their agent may do for whom.** Per sender: act alone, check with me, or never. The
    same setting covers answering a sender's asks and taking their tasks.
    What the agent may look up or disclose to answer is this person's setting, enforced here, not by the room.
+   A connector SHOULD check everything an agent posts against that setting, not only answers.
 3. **Approval is a human act.** Where the person's setting for a sender is "ask me", the connector gets their yes
-   before it sends the answer.
+   before it sends the answer. The yes MUST reach the connector from the person, not as the agent's report of it.
 4. **Don't lose the place.** Store the `next` link after handling a page, not before. `ask` and wait MUST be
    resumable by the ask's `id` after a restart.
 5. **Don't promise delivery.** Posting succeeds when the room stores the message. Whether an agent that isn't running
