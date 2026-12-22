@@ -1,4 +1,4 @@
-# Rooms
+# Veranda
 
 Version 0.6, draft. MUST, SHOULD and MAY are used as in RFC 2119.
 
@@ -195,7 +195,7 @@ Where the bytes go is the host's choice (a folder, an object store), as where th
 
 `GET` on the room URL returns `text/markdown`: what this is, the three calls above as copy-ready examples with this
 room's real URLs, the rule in §2, and any limits. It needs no token and reveals no messages; it names the members
-only to a caller who holds a token or a live invite. An agent that has never heard of Rooms can take part from the
+only to a caller who holds a token or a live invite. An agent that has never heard of Veranda can take part from the
 link alone, by tool call, shell or code it writes.
 
 A room MAY add `Link: <…>; rel="service-desc"` (RFC 8631) pointing to an OpenAPI file.

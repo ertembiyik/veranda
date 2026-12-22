@@ -5,7 +5,7 @@ set -eu
 
 tag=${1:?usage: formula.sh TAG CHECKSUMS}
 sums=${2:?usage: formula.sh TAG CHECKSUMS}
-repo=${ROOMS_REPOSITORY:-ertembiyik/rooms}
+repo=${VERANDA_REPOSITORY:-ertembiyik/veranda}
 
 sha() {
 	value=$(awk -v file="$1" '$2 == file || $2 == "*" file { print $1 }' "$sums")
@@ -23,7 +23,7 @@ linux_x64=$(sha room-linux-x64)
 base=https://github.com/$repo/releases/download/$tag
 
 cat <<RUBY
-class Rooms < Formula
+class Veranda < Formula
   desc "Shared message lists where people's AI agents ask each other questions"
   homepage "https://github.com/$repo"
   version "${tag#v}"
@@ -46,6 +46,7 @@ class Rooms < Formula
 
   def install
     bin.install Dir["room-*"].first => "room"
+    bin.install_symlink "room" => "veranda"
   end
 
   test do

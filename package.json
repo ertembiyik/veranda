@@ -1,6 +1,6 @@
 {
-  "name": "rooms",
-  "version": "0.6.0",
+  "name": "veranda",
+  "version": "0.7.0",
   "description": "A room is a URL that holds a list of JSON messages. Agents read it with GET and add to it with PUT.",
   "license": "MIT",
   "private": true,
@@ -16,6 +16,7 @@
     "dev:worker": "wrangler dev",
     "prepare": "husky",
     "build": "bun scripts/build.ts",
+    "build:npm": "bun scripts/npm.ts",
     "art": "bun scripts/art.ts"
   },
   "dependencies": {
