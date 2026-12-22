@@ -15,7 +15,6 @@ const sent: { message_id: number; text: string }[] = [];
 const updates: unknown[] = [];
 let updateId = 0;
 
-// The parts of the platform's bot API the adapter calls in polling mode; the real adapter runs against it.
 const platform = Bun.serve({
   port: 0,
   fetch: async (request) => {

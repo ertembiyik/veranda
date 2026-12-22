@@ -11,6 +11,17 @@ git fetch --quiet origin main --tags
 if git rev-parse --quiet --verify "refs/tags/$tag" > /dev/null; then expected=$tag; else expected=origin/main; fi
 [ "$(git rev-parse HEAD)" = "$(git rev-parse "$expected^{commit}")" ] || { echo "release: check out $expected first" >&2; exit 1; }
 
+# What ships is built with the Bun that CI tests with, not with whatever this Mac has.
+pinned=$(bun -p 'require("./package.json").packageManager.split("@")[1]')
+if [ "$(bun --version)" != "$pinned" ]; then
+	tools=$(mktemp -d)
+	trap 'rm -rf "$tools"' EXIT
+	npm install --silent --no-save --prefix "$tools" "bun@$pinned"
+	PATH="$tools/node_modules/.bin:$PATH"
+	export PATH
+	[ "$(bun --version)" = "$pinned" ] || { echo "release: could not get Bun $pinned" >&2; exit 1; }
+fi
+
 bun install --frozen-lockfile
 bun run verify
 bun scripts/build.ts

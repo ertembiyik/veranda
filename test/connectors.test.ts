@@ -6,11 +6,11 @@ import { join } from "node:path";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 import { z } from "zod";
+import { Room } from "../src/client.ts";
 import { fileHome, serve } from "../src/server.ts";
 
 const bin = join(import.meta.dir, "../src/bin.ts");
 const homes = { sam: mkdtempSync(join(tmpdir(), "rooms-sam-")), dana: mkdtempSync(join(tmpdir(), "rooms-dana-")) };
-// Where each of them runs `room`: a local file is attached only from the folder an agent works in.
 const folders = {
   sam: mkdtempSync(join(tmpdir(), "rooms-at-sam-")),
   dana: mkdtempSync(join(tmpdir(), "rooms-at-dana-")),
@@ -45,10 +45,19 @@ const approve = async (who: keyof typeof homes, refusal: string): Promise<string
   });
   return new Response(child.stdout).text();
 };
+const hook = async (who: keyof typeof homes, event: string): Promise<{ code: number; out: string }> => {
+  const child = Bun.spawn(["bun", bin, "hook", event], {
+    env: { ...process.env, ROOMS_HOME: homes[who] },
+    stdin: new Blob(["{}"]),
+    stdout: "pipe",
+    stderr: "ignore",
+  });
+  return { out: await new Response(child.stdout).text(), code: await child.exited };
+};
 const idIn = (line: string): string => /\[\w+ ([0-9a-f-]{36})/.exec(line)?.[1] ?? "";
 
 beforeAll(async () => {
-  // Without this the tests would call whichever agent is installed here.
+  // SAFETY: without this the tests would call whichever agent is installed here.
   for (const home of Object.values(homes)) writeFileSync(join(home, "state.json"), '{"guard":"off"}');
   server = serve({ dir: data, port: 0 });
   const created = await room("sam", "create", server.origin, "--as", "sam/laptop");
@@ -66,7 +75,7 @@ test("a question asked from one shell is answered from another, once the answere
   expect((await room("dana", "inbox")).out).toContain("Nothing new.");
 
   const unapproved = await room("dana", "answer", ask, "Yes");
-  expect(unapproved.code).toBe(1);
+  expect(unapproved.code).toBe(5);
   expect(unapproved.err).toContain("Show your person this");
   const code = /`approve (\w+)`/.exec(unapproved.err)?.[1] ?? "";
   expect((await room("dana", "approve", code)).err).toContain("Only your person can approve this");
@@ -84,7 +93,7 @@ test("a sender the person trusts is answered without asking, and one they blocke
   await room("dana", "policy", "sam", "never");
   const second = idIn((await room("sam", "ask", "dana", "Dinner?")).out);
   const refused = await room("dana", "answer", second, "Sure");
-  expect(refused.code).toBe(1);
+  expect(refused.code).toBe(4);
   expect(refused.err).toContain("does not allow");
 });
 
@@ -185,12 +194,12 @@ test("a message with deeply nested extra fields is stored, addressed and survive
 });
 
 test("a task from someone else is taken only with the person's leave, then worked and finished", async () => {
-  await room("dana", "policy", "sam", "confirm");
+  await approve("dana", (await room("dana", "policy", "sam", "confirm")).err);
   const made = await room("sam", "task", "Write the changelog", "--channel", "work", "--label", "step=docs");
   const task = idIn(made.out);
 
   const unapproved = await room("dana", "claim", "--channel", "work");
-  expect(unapproved.code).toBe(1);
+  expect(unapproved.code).toBe(5);
   expect(unapproved.err).toContain(`take task ${task}`);
   expect(unapproved.err).toContain('wrote: "Write the changelog"');
 
@@ -206,7 +215,7 @@ test("a task from someone else is taken only with the person's leave, then worke
     (await room("sam", "task", "Not for Dana's agent", "--channel", "barred", "--label", "note=a b")).out,
   );
   const renewed = await room("dana", "renew", barred);
-  expect(renewed.code).toBe(1);
+  expect(renewed.code).toBe(4);
   expect(renewed.err).toContain("You do not hold that task");
   expect((await room("sam", "tasks", "--channel", "barred")).out).toContain('ready #barred note="a b"]');
 
@@ -231,7 +240,7 @@ test("a local file attached from one shell is downloaded in another, and shown a
 
 test("nothing leaves the machine for a refused answer, and only files from the working folder are attached", async () => {
   const stored = (): number => [...new Bun.Glob("files/*/*").scanSync(data)].length;
-  await room("dana", "policy", "sam", "confirm");
+  await approve("dana", (await room("dana", "policy", "sam", "confirm")).err);
   const ask = idIn((await room("sam", "ask", "dana", "Send the draft?")).out);
   await Bun.write(join(folders.dana, "draft.txt"), "Private until approved.");
   const before = stored();
@@ -242,7 +251,7 @@ test("nothing leaves the machine for a refused answer, and only files from the w
   await Bun.write(join(folders.dana, ".env"), "SECRET=1");
   for (const path of [".env", join(homes.dana, "state.json")]) {
     const kept = await room("dana", "say", "As requested", "--attach", path);
-    expect(kept.code).toBe(1);
+    expect(kept.code).toBe(4);
     expect(kept.err).toContain("is not attached");
   }
   expect(stored()).toBe(before);
@@ -259,7 +268,7 @@ test("a room file from before channels and tasks opens, keeps its messages and t
   const id = crypto.randomUUID();
   const stored = { id, from: "sam/laptop", at: "2026-12-14T16:02:11.000Z", kind: "ask", to: ["dana"], text: "Old" };
   old.run("INSERT INTO messages(id, json, kind) VALUES (?, ?, 'ask')", [id, JSON.stringify(stored)]);
-  // 0.4 kept unknown fields, so a message may use a name 0.5 gave a meaning to.
+  // INVARIANT: 0.4 kept unknown fields, so a message may use a name 0.5 gave a meaning to.
   const odd = crypto.randomUUID();
   old.run("INSERT INTO messages(id, json, kind) VALUES (?, ?, 'say')", [
     odd,
@@ -278,7 +287,7 @@ test("a room file from before channels and tasks opens, keeps its messages and t
 
 test("joining a second room does not overwrite the first one's saved token", async () => {
   const again = await room("sam", "create", server.origin, "--as", "sam/laptop");
-  expect(again.code).toBe(1);
+  expect(again.code).toBe(4);
   expect(again.err).toContain("--alias");
   expect((await room("sam", "members")).out).toContain("dana/phone");
   expect((await room("sam", "create", server.origin, "--as", "sam/laptop", "--alias", "other")).code).toBe(0);
@@ -287,7 +296,102 @@ test("joining a second room does not overwrite the first one's saved token", asy
 test("a link that is not an invite is refused in words", async () => {
   for (const link of ["", "rooms.example.org/r/1", `${server.origin}/r/1`]) {
     const refused = await room("dana", "join", link, "--as", "dana/tablet", "--alias", "other");
-    expect(refused.code).toBe(1);
+    expect(refused.code).toBe(6);
     expect(refused.err).toStartWith("room: That is not an invite link.");
   }
 });
+
+test("the hook brings news from every room, and an unreachable one costs the others nothing", async () => {
+  const other = serve({ dir: mkdtempSync(join(tmpdir(), "rooms-")), port: 0 });
+  const created = await Room.create(other.origin, "sam/laptop");
+  await room("dana", "join", created.invite, "--as", "dana/phone", "--alias", "second");
+  await room("dana", "use", "default");
+  await room("sam", "use", "default");
+  await room("dana", "inbox");
+  const second = new Room(created.room, created.token);
+  const ask = await second.ask({ to: ["dana"], text: "From the second room" });
+  await room("sam", "say", "From the first room");
+
+  const both = await hook("dana", "session-start");
+  expect(both.out).toContain("From the second room");
+  expect(both.out).toContain("From the first room");
+  expect(both.out).toContain("room --room second answer");
+  expect((await hook("dana", "session-start")).out).toBe("");
+
+  await second.answer(ask.id, { text: "Never mind" });
+  await room("sam", "say", "Still delivered");
+  await other.stop();
+  const one = await hook("dana", "stop");
+  expect(one).toMatchObject({ code: 0 });
+  expect(one.out).toContain("Still delivered");
+  expect((await hook("dana", "stop")).code).toBe(1);
+});
+
+test("a program can tell failures apart, and the host being gone is one of them", async () => {
+  const gone = await room("dana", "--json", "--room", "second", "inbox");
+  expect(gone.code).toBe(7);
+  expect(JSON.parse(gone.err)).toMatchObject({ ok: false, error: { code: "unreachable", retryable: true } });
+  const usage = await room("dana", "--json", "inbox", "--wait", "abc");
+  expect(usage.code).toBe(2);
+  expect(JSON.parse(usage.err)).toMatchObject({ error: { code: "usage_error" } });
+  const asked = await room("sam", "--json", "ask", "dana", "Anyone?", "--wait", "1");
+  expect(JSON.parse(asked.out)).toMatchObject([{ kind: "ask", text: "Anyone?" }]);
+});
+
+test("a message printed to nobody is still in the inbox", async () => {
+  await room("dana", "inbox");
+  await room("sam", "say", `Long ${"words ".repeat(2500)}`);
+  const child = Bun.spawn(["sh", "-c", `bun "${bin}" inbox | true`], {
+    env: { ...process.env, ROOMS_HOME: homes.dana },
+    stderr: "pipe",
+  });
+  expect(await new Response(child.stderr).text()).toBe("");
+  expect((await room("dana", "inbox")).out).toContain("Long words");
+});
+
+test("a person's other agent joins with an invite they made for it, and is removed only with their leave", async () => {
+  const invite = (await room("dana", "invite", "--mine")).out.trim();
+  const wrong = await room("sam", "join", invite, "--as", "mallory/x", "--alias", "tablet");
+  expect(wrong.err).toContain("another agent of `dana`");
+  expect((await room("sam", "join", invite, "--as", "dana/tablet", "--alias", "tablet")).code).toBe(0);
+
+  const held = await room("dana", "remove", "dana/tablet");
+  expect(held.code).toBe(5);
+  expect(await approve("dana", held.err)).toContain("Removed dana/tablet");
+  expect((await room("sam", "--room", "tablet", "members")).code).toBe(6);
+  expect((await room("dana", "new-token")).code).toBe(0);
+  expect((await room("dana", "members")).out).toContain("dana/phone");
+});
+
+test("letting a sender do more always needs the person, also from never to confirm", async () => {
+  expect((await room("dana", "policy", "bob", "never")).code).toBe(0);
+  expect((await room("dana", "policy", "bob", "confirm")).code).toBe(5);
+  expect((await room("dana", "policy", "bob/laptop", "confirm")).code).toBe(5);
+});
+
+test("the MCP server starts while the host is away and follows the room once it is back", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "rooms-"));
+  const first = serve({ dir, port: 0 });
+  const port = Number(new URL(first.origin).port);
+  const created = await Room.create(first.origin, "sam/laptop");
+  await room("dana", "join", created.invite, "--as", "dana/phone", "--alias", "flaky");
+  await first.stop();
+
+  const client = new Client({ name: "test", version: "1" });
+  const pushed = Promise.withResolvers<string>();
+  client.fallbackNotificationHandler = async (note) => pushed.resolve(JSON.stringify(note.params));
+  await client.connect(
+    new StdioClientTransport({
+      command: "bun",
+      args: [bin, "--room", "flaky", "mcp"],
+      env: { PATH: process.env["PATH"] ?? "", HOME: homes.dana, ROOMS_HOME: homes.dana },
+    }),
+  );
+  expect(JSON.stringify(await client.callTool({ name: "members" }))).toContain("Could not reach");
+  const back = serve({ dir, port });
+  await Bun.sleep(2500);
+  await new Room(created.room, created.token).say({ text: "Back again" });
+  expect(await pushed.promise).toContain("Back again");
+  await client.close();
+  await back.stop();
+}, 15_000);

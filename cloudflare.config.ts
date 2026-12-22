@@ -1,7 +1,7 @@
 import { existsSync, readFileSync } from "node:fs";
 import { bindings, defineConfig, exports } from "cf/config";
 
-// `cf` reads only its own variables from `.env`. Without a bucket the host keeps no files, so R2 stays optional.
+// WORKAROUND: `cf` reads only its own variables from `.env`. Without a bucket the host keeps no files, so R2 stays optional.
 const file = existsSync(".env") ? readFileSync(".env", "utf8") : "";
 const bucket = process.env["ROOMS_BUCKET"] ?? /^ROOMS_BUCKET=(\S+)$/m.exec(file)?.[1];
 

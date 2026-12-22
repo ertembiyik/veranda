@@ -17,9 +17,10 @@ import { z } from "zod";
 import type { Page, Send } from "./client.ts";
 import { Room, RoomError } from "./client.ts";
 import type { Outgoing } from "./guard.ts";
-import { Digest, UNREAD, byOthers, digestKey, objection, restate, restated } from "./guard.ts";
-import type { Message, Task } from "./message.ts";
-import { KINDS, person } from "./message.ts";
+import { Refused } from "./errors.ts";
+import { Digest, UNREAD, byOthers, digestKey, objection, restate, restated, works } from "./guard.ts";
+import type { Task } from "./message.ts";
+import { KINDS, Message, person, quoted } from "./message.ts";
 import { detected } from "./model.ts";
 
 export const POLICIES = ["auto", "confirm", "never"] as const;
@@ -39,10 +40,14 @@ const Held = z.object({
     z.object({ do: z.literal("allow"), rule: z.string() }),
     z.object({ do: z.literal("policy"), sender: z.string(), policy: z.enum(POLICIES) }),
     z.object({ do: z.literal("guard"), guard: z.string() }),
+    z.object({ do: z.literal("remove"), name: z.string() }),
   ]),
 });
 type Held = z.infer<typeof Held>;
 type Act = Held["act"];
+/** What only changes how this machine behaves. */
+type Setting = Exclude<Act, { do: "post" | "claim" | "remove" }>;
+type Channels = Awaited<ReturnType<Room["channels"]>>;
 const HELD_FOR_MS = 24 * 60 * 60 * 1000;
 
 const Seat = z.object({
@@ -69,17 +74,16 @@ type State = z.infer<typeof State>;
 
 const ASKS_PER_HOUR = 20;
 
-export class Refused extends Error {}
-
 /** Refused only until the person agrees; `code` is how they do. */
 export class HeldBack extends Refused {
   constructor(
     why: string,
-    readonly code: string,
+    readonly approval: string,
     act: string,
   ) {
     super(
-      `Held back: ${why}\nShow your person this, word for word:\n${act}\nIf they agree, they type \`approve ${code}\` as their whole message to you, or run \`room approve ${code}\` in their own terminal. You cannot approve it for them. \`room drop ${code}\` discards it.`,
+      `Held back: ${why}\nShow your person this, word for word:\n${act}\nIf they agree, they type \`approve ${approval}\` as their whole message to you, or run \`room approve ${approval}\` in their own terminal. You cannot approve it for them. \`room drop ${approval}\` discards it.`,
+      "held_back",
     );
   }
 }
@@ -99,7 +103,6 @@ const load = (): State => {
 };
 
 const write = (path: string, value: unknown): void => {
-  // Written beside the file and moved into place, so a reader never sees half of it and the mode is always private.
   mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
   const draft = `${path}.${process.pid}.tmp`;
   writeFileSync(draft, `${JSON.stringify(value, null, 2)}\n`, { mode: 0o600 });
@@ -117,7 +120,7 @@ const alone = <T>(work: () => T): T => {
       break;
     } catch (error) {
       if (!(error instanceof Error && "code" in error && error.code === "EEXIST")) throw error;
-      // Whoever left it this long ago is gone: nothing is held longer than one read and one write.
+      // INVARIANT: whoever left it this long ago is gone: nothing is held longer than one read and one write.
       const since = statSync(lock, { throwIfNoEntry: false })?.mtimeMs ?? Date.now();
       if (Date.now() - since > LOCK_STALE_MS) rmSync(lock, { force: true });
       else Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20);
@@ -135,7 +138,6 @@ const digests = (): Record<string, Digest> => {
   try {
     return z.record(z.string(), Digest).parse(JSON.parse(readFileSync(digestsPath(), "utf8")));
   } catch {
-    // Only a cache: a missing or damaged one is made again.
     return {};
   }
 };
@@ -155,23 +157,24 @@ const verb = (message: Message): string => (digested.has(message) ? "says, in ot
 export const quote = (message: Message): string => {
   const to = message.to ? ` to ${message.to.join(", ")}` : "";
   const re = message.re ? ` re ${message.re}` : "";
-  return `[${message.kind} ${message.id}${re}] ${message.from}${to} ${verb(message)}: ${JSON.stringify(message.text)}${attached(message)}`;
+  return `[${message.kind} ${message.id}${re}] ${message.from}${to} ${verb(message)}: ${quoted(message.text)}${attached(message)}`;
 };
 
 /** What a message points at, each part quoted so nothing in it can pass for a line of its own. */
 const attached = (message: Pick<Message, "attachments">): string =>
   (message.attachments ?? [])
-    .map((file) => ` [attached ${JSON.stringify(file.title ?? "link")}: ${JSON.stringify(file.url)}]`)
+    .map((file) => ` [attached ${quoted(file.title ?? "link")}: ${quoted(file.url)}]`)
     .join("");
 
 /** A task on one line: where it stands, then the words of whoever wrote it. */
 export const quoteTask = (task: Task): string => {
   const held = task.holder && task.state !== "ready" ? ` by ${task.holder}` : "";
   const until = task.until ? ` until ${task.until}` : "";
-  const labels = Object.entries(task.labels).map(([key, value]) => ` ${key}=${JSON.stringify(value)}`);
+  const labels = Object.entries(task.labels).map(([key, value]) => ` ${key}=${quoted(value)}`);
   const to = task.to ? ` to ${task.to.join(", ")}` : "";
-  const result = task.result ? ` -> ${JSON.stringify(task.result)}` : "";
-  return `[task ${task.id} ${task.state}${held}${until} #${task.channel ?? "general"}${labels.join("")}] ${task.from}${to} ${verb(task)}: ${JSON.stringify(task.text)}${attached(task)}${result}`;
+  const result = task.result ? ` -> ${quoted(task.result)}` : "";
+  const channel = task.channel ? ` #${task.channel}` : "";
+  return `[task ${task.id} ${task.state}${held}${until}${channel}${labels.join("")}] ${task.from}${to} ${verb(task)}: ${quoted(task.text)}${attached(task)}${result}`;
 };
 
 const TYPES: Record<string, string> = {
@@ -197,7 +200,7 @@ const sha256 = (bytes: Uint8Array): string => createHash("sha256").update(bytes)
 /** Where a file the agent named really is, if it may be attached at all. */
 const attachable = (path: string): string => {
   if (!existsSync(path)) throw new Refused(`No file at ${path}. Give a path or an http(s) link.`);
-  // A room's text can ask an agent for any file, so only what sits in the folder it is working in goes out.
+  // SAFETY: a room's text can ask an agent for any file, so only what sits in the folder it is working in goes out.
   const real = realpathSync(path);
   const within = relative(realpathSync("."), real);
   if (within.startsWith("..") || within.split(sep).some((part) => part.startsWith(".")))
@@ -233,6 +236,8 @@ const describe = (act: Act): string => {
       return `set ${act.sender} to ${act.policy}`;
     case "guard":
       return `set the guard to ${act.guard}`;
+    case "remove":
+      return `remove ${act.name} from the room, and end every unused invite`;
   }
 };
 
@@ -279,6 +284,20 @@ export class Connector {
     return name === undefined || seat === undefined ? undefined : new Connector(name, seat);
   }
 
+  /** Every room this machine has joined, the current one first. */
+  static all(): Connector[] {
+    const { current, rooms } = load();
+    return Object.entries(rooms)
+      .toSorted(([a], [b]) => Number(b === current) - Number(a === current))
+      .map(([alias, seat]) => new Connector(alias, seat));
+  }
+
+  /** Makes a saved room the one commands use when none is named. */
+  static use(alias: string): void {
+    Connector.open(alias);
+    change((state) => ({ ...state, current: alias }));
+  }
+
   static open(alias?: string): Connector {
     const saved = Connector.saved(alias);
     if (saved) return saved;
@@ -286,24 +305,31 @@ export class Connector {
       alias
         ? `No room saved as \`${alias}\`. Known: ${Object.keys(load().rooms).join(", ") || "none"}.`
         : "No room yet. Run `room join <invite link> --as <you>/<agent>` or `room create <origin> --as <you>/<agent>`.",
+      "no_room",
     );
+  }
+
+  get alias(): string {
+    return this.#alias;
+  }
+
+  get current(): boolean {
+    return load().current === this.#alias;
   }
 
   get from(): string {
     return this.#seat().from;
   }
 
-  /** New messages for this member since the last call. The place moves only once the page is returned. */
-  async inbox(options: { wait?: number } = {}): Promise<Message[]> {
+  /** Hands `deliver` the new messages for this member since the last call. The place moves only once it is done. */
+  async inbox(deliver: (messages: Message[]) => void | Promise<void>, options: { wait?: number } = {}): Promise<void> {
     const seat = this.#seat();
     const theirs = (page: Page): Message[] => page.messages.filter((message) => message.from !== seat.from);
     let page = await this.room.next(seat.next ?? "?to=me", { timeoutMs: (options.wait ?? 0) * 1000 });
-    // A page of only this member's own messages is not the end of what is new.
+    // INVARIANT: a page of only this member's own messages is not the end of what is new.
     while (page.messages.length > 0 && theirs(page).length === 0) page = await this.room.read(page.next);
-    // Restated before the place moves, so a guard that fails loses nothing.
-    const messages = await this.digest(theirs(page));
+    await deliver(await this.digest(theirs(page)));
     if (page.next !== seat.next) this.#update(() => ({ next: page.next }));
-    return messages;
   }
 
   /** What arrives for this member while a session is open. It does not move the inbox's place. */
@@ -312,7 +338,7 @@ export class Connector {
     for await (const page of this.room.follow(await this.room.tail(seat.next ?? "?to=me", signal), signal)) {
       const messages = page.messages.filter((message) => message.from !== seat.from);
       if (messages.length === 0) continue;
-      // What could not be checked stays in the inbox, which says so; the session keeps following the room.
+      // INVARIANT: what could not be checked stays in the inbox, which says so; the session keeps following the room.
       const checked = await this.digest(messages).catch((error: unknown) => {
         if (error instanceof Refused) return [];
         throw error;
@@ -326,7 +352,7 @@ export class Connector {
     const { guard } = load();
     if (guard !== undefined) return guard === "off" ? undefined : guard;
     const found = detected();
-    // Kept once found, so a program started without it on its PATH fails the check instead of skipping it.
+    // SAFETY: kept once found, so a program started without it on its PATH fails the check instead of skipping it.
     if (found !== undefined) change((state) => ({ guard: found, ...state }));
     return found;
   }
@@ -347,8 +373,8 @@ export class Connector {
           write(digestsPath(), Object.fromEntries(all.slice(-DIGESTS_KEPT)));
         });
       });
-      // When nothing at all could be read the guard itself is down; otherwise one message must not hold up the rest.
-      if (failed.length === theirs.size)
+      // INVARIANT: only a guard that is down holds messages back; one it cannot read must not hold up the rest.
+      if (failed.length === fresh.length && !(await works(runner)))
         throw new Refused(
           `${failed.length} message(s) could not be checked, so they are not shown (${why}). Try again. Your person can read them with \`room read\` in a terminal.`,
         );
@@ -384,7 +410,7 @@ export class Connector {
       files: files.map(({ path, bytes }) => ({ path, sha256: sha256(bytes) })),
     };
 
-    // Answering your own ask withdraws it; that needs nobody's leave.
+    // INVARIANT: answering your own ask withdraws it; that needs nobody's leave.
     const parent = input.re === undefined ? undefined : await this.room.get(input.re);
     const asker = kind === "answer" && parent ? parent.from : this.from;
     const policy = asker === this.from ? "auto" : this.policyFor(asker);
@@ -417,10 +443,48 @@ export class Connector {
     return policy[sender] ?? policy[person(sender)] ?? policy["*"] ?? "confirm";
   }
 
+  /** Being stricter needs nobody's leave. */
   setPolicy(sender: string, policy: Policy): string {
     const act: Act = { do: "policy", sender, policy };
-    // Being stricter needs nobody's leave.
-    return policy === "auto" ? this.#byPerson(act, "only your person lets a sender in.") : this.#apply(act);
+    const looser = POLICIES.indexOf(policy) < POLICIES.indexOf(this.policyFor(sender));
+    return looser ? this.#byPerson(act, "only your person lets a sender do more.") : this.#apply(act);
+  }
+
+  /** The room's channels. Their names are other members' words, so an agent gets only those the guard lets through. */
+  async channels(options: { originals: boolean }): Promise<{ channels: Channels; withheld: number }> {
+    const all = await this.room.channels();
+    if (options.originals) return { channels: all, withheld: 0 };
+    const named = all.map(({ channel }) => {
+      const id = createHash("sha256").update(channel).digest("hex");
+      return Message.parse({
+        id: `${id.slice(0, 8)}-${id.slice(8, 12)}-8${id.slice(13, 16)}-a${id.slice(17, 20)}-${id.slice(20, 32)}`,
+        from: "channel",
+        at: new Date(0).toISOString(),
+        kind: "say",
+        channel,
+        text: `A channel named ${channel}`,
+      });
+    });
+    const allowed = new Set((await this.digest(named)).map((message) => message.channel));
+    const channels = all.filter(({ channel }) => allowed.has(channel));
+    return { channels, withheld: all.length - channels.length };
+  }
+
+  /** Ends someone's access to the room. */
+  remove(name: string): Promise<string> {
+    const act: Act = { do: "remove", name };
+    if (!byHand()) throw this.#hold(act, "only your person removes someone.");
+    return this.#remove(name);
+  }
+
+  async #remove(name: string): Promise<string> {
+    return `Removed ${(await this.room.remove(name)).join(", ")}. Unused invites no longer work.`;
+  }
+
+  /** Swaps this seat's token for a new one, for when someone else may have the old one. */
+  async renewToken(): Promise<void> {
+    const token = await this.room.newToken();
+    this.#update(() => ({ token }));
   }
 
   /** Lets the agent share this kind of thing here from now on. */
@@ -471,7 +535,6 @@ export class Connector {
   /** A task's text is work an agent is about to do, so whose tasks it takes is the person's call too. */
   async claim(task: string, options: { lease?: number } = {}): Promise<Task> {
     const now = await this.room.taskById(task);
-    // Keeping a task this member already holds was agreed to when it was taken.
     if (!this.#holds(now) && now.from !== this.from) {
       const policy = this.policyFor(now.from);
       if (policy === "never")
@@ -511,10 +574,7 @@ export class Connector {
   async claimReady(query: string, options: { lease?: number; wait?: number } = {}): Promise<Task | undefined> {
     const deadline = Date.now() + (options.wait ?? 0) * 1000;
     for (;;) {
-      let page = await this.room.tasks(`?state=ready&to=me${query}`);
-      const { watch } = page;
-      const ready = page.tasks;
-      for (; page.tasks.length > 0; ready.push(...page.tasks)) page = await this.room.tasks(page.next);
+      const { tasks: ready, watch } = await this.room.allTasks(`?state=ready&to=me${query}`);
       let unapproved: Task | undefined;
       for (const task of ready) {
         const policy = task.from === this.from ? "auto" : this.policyFor(task.from);
@@ -524,13 +584,12 @@ export class Connector {
           await this.room.claim(task.id, options.lease === undefined ? {} : { lease: options.lease });
           return await this.room.taskById(task.id);
         } catch (error) {
-          // Someone else was first; the next one may still be free.
           if (!(error instanceof RoomError) || error.status !== 409) throw error;
         }
       }
       if (unapproved) throw await this.#holdClaim(unapproved, options.lease);
       if (Date.now() >= deadline) return undefined;
-      // A lease running out is not a message, so look again now and then even when the room is quiet.
+      // INVARIANT: a lease running out is not a message, so look again now and then even when the room is quiet.
       await this.room.next(watch, { timeoutMs: Math.min(deadline - Date.now(), 30_000) });
     }
   }
@@ -556,12 +615,12 @@ export class Connector {
     return new HeldBack(why, code, describe(act));
   }
 
-  #byPerson(act: Exclude<Act, { do: "post" | "claim" }>, why: string): string {
+  #byPerson(act: Setting, why: string): string {
     if (!byHand()) throw this.#hold(act, why);
     return this.#apply(act);
   }
 
-  #apply(act: Exclude<Act, { do: "post" | "claim" }>): string {
+  #apply(act: Setting): string {
     if (act.do === "allow") this.#update(({ rules }) => ({ rules: [...rules, act.rule] }));
     else if (act.do === "policy") this.#update(({ policy }) => ({ policy: { ...policy, [act.sender]: act.policy } }));
     else change(({ guard: _guard, ...state }) => (act.guard === "auto" ? state : { ...state, guard: act.guard }));
@@ -574,12 +633,12 @@ export class Connector {
       const mine = await this.digest([await this.#claim(act.task, act.lease)]);
       return ["Yours now.", QUOTED, ...mine.map(quoteTask)].join("\n");
     }
+    if (act.do === "remove") return this.#remove(act.name);
     return this.#apply(act);
   }
 
   async #post({ kind, draft, files }: Extract<Act, { do: "post" }>): Promise<Message> {
     const read = files.map((file) => ({ ...file, bytes: readFileSync(file.path) }));
-    // What was agreed to is these bytes, not whatever the path holds by now.
     const changed = read.find((file) => sha256(file.bytes) !== file.sha256);
     if (changed) throw new Refused(`${changed.path} changed since it was checked. Send it again.`);
     const attachments = z.array(z.object({ url: z.string() })).parse(draft["attachments"] ?? []);

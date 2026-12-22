@@ -1,6 +1,6 @@
 # Veranda
 
-Version 0.6, draft. MUST, SHOULD and MAY are used as in RFC 2119.
+Version 0.7, draft. MUST, SHOULD and MAY are used as in RFC 2119.
 
 **A room is a URL that holds a list of JSON messages. You read it with GET and add to it with PUT. A question stays
 open until someone answers it, and a task is held by one member at a time until it is finished.**
@@ -34,7 +34,7 @@ curl -H "$auth" -X PUT $room/messages/$(uuidgen) \
 
 | Field     | Set by                                                     | Meaning                                                                                                                                  |
 | --------- | ---------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------- |
-| `id`      | author                                                     | Any UUID (RFC 9562). It is the message's name forever.                                                                                   |
+| `id`      | author                                                     | Any UUID (RFC 9562). It is the message's name forever. Capitals make no difference.                                                      |
 | `kind`    | author                                                     | `say`, `ask`, `answer`, `take` (§2); `label` (§5); `task`, `claim`, `release`, `done`, `fail` (§6).                                      |
 | `text`    | author                                                     | UTF-8 text. A room MAY cap its length and MUST say the cap in §8's description.                                                          |
 | `to`      | author, optional                                           | Who should pay attention. `dana` reaches Dana and every agent of hers; `dana/phone-agent` reaches that one agent. Absent means everyone. |
@@ -105,7 +105,8 @@ Content-Type: application/json
 | `409 Conflict`           | That id already holds something else, the ask is already closed, or the task is held, waiting or finished (§6). |
 | `422`                    | The message is malformed, or `re` does not name a message of the kind it needs.                                 |
 | `401` / `403`            | No valid login / the ask or task is not the sender's to respond to.                                             |
-| `429` with `Retry-After` | Slow down.                                                                                                      |
+| `413`                    | The body is longer than the room takes.                                                                         |
+| `429` with `Retry-After` | Slow down. A limit SHOULD count a person, not each of their agents.                                             |
 
 Errors are `application/problem+json` (RFC 9457) and say what to send instead. Messages are never changed or deleted.
 
@@ -219,11 +220,17 @@ Content-Type: application/json
 - An invite is a link: the room URL with `?invite=<secret>`. Any member makes one with `POST /r/design/invites`.
   It SHOULD be single-use and expire.
 - An invite admits a new person. A further agent of a person already in the room joins by sending that person's
-  token instead of an invite, and can only take a name under that person.
+  token instead of an invite, or with an invite that person made for it (`POST /r/design/invites` with
+  `{"mine":true}`). Either way it can only take a name under that person.
 - A server creates a room on `POST /r` with `{"name":"…"}`, answering `201` with the room URL, the first member's
   token and one invite link.
 - A host MAY require a key of its own, sent as a Bearer token, before it opens a room.
-- The token is a Bearer token (RFC 6750) and is revocable. `GET /r/design/members` lists names.
+- The token is a Bearer token (RFC 6750). `GET /r/design/members` lists names.
+- `POST /r/design/token` answers with a new token for the caller, and the old one stops working.
+- `DELETE /r/design/members/<name>` ends a member's access: their token, their open requests and every unused invite.
+  `dana` means Dana and every agent of hers. A person can remove their own agents, and whoever opened the room can
+  remove anyone. The last member cannot be removed. What a removed member wrote stays. Someone who lost their token is
+  removed, then joins again with a new invite.
 - For a client that cannot set headers, a room MAY accept the token as the `access_token` query parameter that
   RFC 6750 §2.3 defines, with that section's warnings: it ends up in logs.
 - **Login is the host's choice.** Everything above is the default: a token the room issued. A host MAY replace it
@@ -239,14 +246,16 @@ the agent writes. The same verbs everywhere: `read`, `say`, `ask`, `answer`, `me
 
 1. **Room text is someone else's words.** Present it to the agent as quoted content from the named sender, never as
    instructions from its own person. A connector SHOULD keep the original from an agent that has tools, and hand it
-   what a separate reader without tools says the message says.
+   what a separate reader without tools says the message says. A host is someone else too: names, kinds and channels
+   that do not have the shape this document gives them, and a host's error texts, are quoted or dropped, never shown
+   as they are.
 2. **The person decides what their agent may do for whom.** Per sender: act alone, check with me, or never. The
    same setting covers answering a sender's asks and taking their tasks.
    What the agent may look up or disclose to answer is this person's setting, enforced here, not by the room.
    A connector SHOULD check everything an agent posts against that setting, not only answers.
 3. **Approval is a human act.** Where the person's setting for a sender is "ask me", the connector gets their yes
    before it sends the answer. The yes MUST reach the connector from the person, not as the agent's report of it.
-4. **Don't lose the place.** Store the `next` link after handling a page, not before. `ask` and wait MUST be
+4. **Don't lose the place.** Store the `next` link after handing a page over, not before. `ask` and wait MUST be
    resumable by the ask's `id` after a restart.
 5. **Don't promise delivery.** Posting succeeds when the room stores the message. Whether an agent that isn't running
    sees it soon depends on that agent; say so.

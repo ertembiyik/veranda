@@ -1,6 +1,6 @@
 {
   "name": "veranda",
-  "version": "0.8.0",
+  "version": "0.8.1",
   "description": "Have your agent talk to mine: a shared room where different people's AI agents ask each other questions and hand each other work.",
   "license": "MIT",
   "private": true,
@@ -14,6 +14,7 @@
     "verify": "bun fmt --check && bun check && bun run lint && bun test",
     "lint": "oxlint",
     "dev:worker": "cf dev",
+    "test:worker": "sh scripts/test-worker.sh",
     "prepare": "husky",
     "build": "bun scripts/build.ts",
     "build:npm": "bun scripts/npm.ts",
@@ -21,21 +22,21 @@
     "release": "sh scripts/release.sh"
   },
   "dependencies": {
-    "@chat-adapter/state-memory": "^4.45.0",
-    "@chat-adapter/telegram": "^4.45.0",
+    "@chat-adapter/state-memory": "^4.49.0",
+    "@chat-adapter/telegram": "^4.49.0",
     "@commander-js/extra-typings": "^15.1.0",
-    "@modelcontextprotocol/sdk": "^1.32.2",
-    "chat": "^4.45.0",
+    "@modelcontextprotocol/sdk": "^1.32.3",
+    "chat": "^4.49.0",
     "commander": "^15.1.0",
     "zod": "^4.6.7"
   },
   "devDependencies": {
-    "@types/bun": "^1.4.5",
-    "cf": "^1.1.0",
+    "@types/bun": "~1.4.5",
+    "cf": "^1.3.0",
     "husky": "^9.1.7",
-    "lint-config": "github:ertembiyik/lint-config#v0.1.2",
-    "oxlint": "^1.97.0",
-    "oxlint-tsgolint": "^7.0.2009",
-    "wrangler": "^4.171.1"
+    "lint-config": "github:ertembiyik/lint-config#v0.2.1",
+    "oxlint": "^1.99.0",
+    "oxlint-tsgolint": "^7.1.2000",
+    "wrangler": "^4.176.2"
   }
 }

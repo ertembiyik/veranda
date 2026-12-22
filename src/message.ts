@@ -13,6 +13,8 @@ export const GENERAL = "general";
 export const DEFAULT_LEASE_S = 300;
 export const MAX_LEASE_S = 3600;
 
+/** The same UUID in capitals, as `uuidgen` prints it on a Mac, is the same id. */
+export const Id = z.uuid().toLowerCase();
 const PART = "[a-z0-9][a-z0-9-]{0,31}";
 export const Name = z.string().regex(new RegExp(`^${PART}(/${PART})?$`), {
   error: "a name is `person` or `person/agent`: lowercase letters, digits and hyphens",
@@ -29,7 +31,7 @@ const Labels = z
 
 /** Something outside the list that a message points at: a document, a pull request, a file the room keeps. */
 const Attachment = z.object({
-  // Checked as it will be stored, so what the room hands back can always be sent again.
+  // INVARIANT: checked as it will be stored, so what the room hands back can always be sent again.
   url: z
     .url({ protocol: /^https?$/ })
     .transform((url) => new URL(url))
@@ -53,11 +55,11 @@ export const Draft = z
     kind: z.enum(KINDS),
     text: z.string().min(1).max(MAX_TEXT),
     to: z.array(Name).min(1).max(50).optional(),
-    re: z.uuid().optional(),
+    re: Id.optional(),
     channel: Channel.optional(),
     labels: Labels.optional(),
     lease: z.int().min(1).max(MAX_LEASE_S).optional(),
-    needs: z.array(z.uuid()).min(1).max(20).optional(),
+    needs: z.array(Id).min(1).max(20).optional(),
     attachments: z.array(Attachment).min(1).max(10).optional(),
   })
   .transform(({ id: _id, from: _from, at: _at, ...draft }) => draft)
@@ -91,19 +93,27 @@ const lenient = <T>(schema: z.ZodType<T>): z.ZodType<T | undefined> =>
     return parsed.success ? parsed.data : undefined;
   });
 
-// A reader takes what an older or newer room wrote: a kind it does not know, or these names used for something else.
+const Kind = z.preprocess(
+  (kind) => (KINDS.some((known) => known === kind) ? kind : "unknown"),
+  z.enum([...KINDS, "unknown"]),
+);
+
+/**
+ * A reader takes what an older or newer room wrote. What does not have the shape a room gives it is dropped: a
+ * connector prints these fields outside quotation marks, where a hostile room could pose as the reader's own person.
+ */
 export const Message = z.looseObject({
   id: z.uuid(),
   from: Name,
   at: z.iso.datetime(),
-  kind: z.string(),
+  kind: Kind,
   text: z.string(),
   to: z.array(Name).optional(),
   re: z.uuid().optional(),
-  channel: lenient(z.string()).optional(),
-  labels: lenient(z.record(z.string(), z.string().nullable())).optional(),
+  channel: lenient(Channel).optional(),
+  labels: lenient(Labels).optional(),
   lease: lenient(z.number()).optional(),
-  needs: lenient(z.array(z.string())).optional(),
+  needs: lenient(z.array(z.uuid())).optional(),
   attachments: lenient(
     z.array(
       z.object({
@@ -126,10 +136,10 @@ export const DERIVED = ["state", "holder", "until", "result", "labels"] as const
 /** A task as the room sees it now: its first message, plus the state the later ones left it in. */
 export const Task = Message.extend({
   state: z.enum(PHASES),
-  holder: z.string().optional(),
+  holder: Name.optional(),
   until: z.iso.datetime().optional(),
   result: z.string().optional(),
-  labels: z.record(z.string(), z.string()).default({}),
+  labels: z.record(LabelKey, z.string()).default({}),
 });
 export type Task = z.infer<typeof Task>;
 
@@ -140,6 +150,14 @@ export const addresses = (entry: string, name: string): boolean => entry === nam
 
 export const isFor = (message: Pick<Message, "to">, name: string): boolean =>
   message.to === undefined || message.to.some((entry) => addresses(entry, name));
+
+// SAFETY: what JSON leaves as it is but a terminal or a reader may act on: C1 controls, direction overrides, tag characters.
+const HIDDEN = /[\u007F-\u009F\u200E\u200F\u2028-\u202E\u2066-\u2069\u{E0000}-\u{E007F}]/gu;
+/** Someone else's words as one line in quotation marks, with nothing in them that could act on whoever prints it. */
+export const quoted = (value: unknown, indent?: number): string =>
+  JSON.stringify(value, null, indent).replaceAll(HIDDEN, (mark) =>
+    Array.from({ length: mark.length }, (_, at) => `\\u${mark.charCodeAt(at).toString(16).padStart(4, "0")}`).join(""),
+  );
 
 export const stable = (value: unknown): string =>
   JSON.stringify(value, (_key, inner: unknown) =>

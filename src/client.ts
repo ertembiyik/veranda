@@ -1,6 +1,6 @@
 import { z } from "zod";
 import type { Attachment, KINDS } from "./message.ts";
-import { Message, Task } from "./message.ts";
+import { Channel, Message, Name, Task, quoted } from "./message.ts";
 
 const Problem = z.looseObject({ status: z.number(), title: z.string(), detail: z.string() });
 
@@ -12,27 +12,80 @@ export class RoomError extends Error {
   ) {
     super(detail);
   }
+
+  /** Whether the same request may work later without anyone changing anything. */
+  get passing(): boolean {
+    return this.status === UNREACHABLE || this.status === 429 || this.status >= 500;
+  }
 }
 
+/** The `status` of a request that got no answer at all. */
+export const UNREACHABLE = 0;
+const REQUEST_MS = 30_000;
+const FILE_MS = 5 * 60_000;
+
+const causeOf = (error: unknown): string => {
+  if (!(error instanceof Error)) return String(error);
+  const inner = error.cause instanceof Error ? error.cause : error;
+  return "code" in inner && typeof inner.code === "string" ? inner.code : inner.message;
+};
+
+/** What `work` gets from the host at `url`. No answer is a `RoomError` too, unless the caller itself called it off. */
+const reach = async <T>(url: string, calledOff: AbortSignal | undefined, work: () => Promise<T>): Promise<T> => {
+  try {
+    return await work();
+  } catch (error) {
+    if (error instanceof RoomError || calledOff?.aborted) throw error;
+    throw new RoomError(
+      UNREACHABLE,
+      "No answer",
+      `Could not reach ${new URL(url).origin} (${causeOf(error)}). Check the connection, or try again later.`,
+    );
+  }
+};
+
+/** A host's own words, kept in quotation marks and short: whoever runs the host is not the reader's person. */
+const said = (response: Response, words: string): string =>
+  words
+    ? `The room answered ${response.status}: ${quoted(words.slice(0, 500))}`
+    : `The room answered ${response.status} and nothing else.`;
+
 const parse = async <T>(response: Response, schema: z.ZodType<T>): Promise<T> => {
-  const text = await response.text();
-  // A proxy in front of a room may answer with something that is not JSON at all.
+  const text = await reach(response.url, undefined, () => response.text());
   let body: unknown;
   try {
     body = JSON.parse(text);
   } catch {
-    throw new RoomError(response.status, response.statusText, text.slice(0, 500) || "The room sent an empty reply.");
+    throw new RoomError(response.ok ? 502 : response.status, "Not a room's reply", said(response, text));
   }
   if (!response.ok) {
     const problem = Problem.safeParse(body);
-    throw problem.success
-      ? new RoomError(problem.data.status, problem.data.title, problem.data.detail)
-      : new RoomError(response.status, response.statusText, text.slice(0, 500));
+    throw new RoomError(response.status, "Refused", said(response, problem.success ? problem.data.detail : text));
   }
-  return schema.parse(body);
+  const parsed = schema.safeParse(body);
+  if (parsed.success) return parsed.data;
+  throw new RoomError(502, "Not a room's reply", "The room's reply is not one this version of `room` understands.");
 };
 
-const Joined = z.object({ from: z.string(), token: z.string() });
+const Secret = z.string().regex(/^[\w.~+/=-]{1,500}$/);
+/** Spelled out again by `URL`, which leaves no spaces or line breaks in it. */
+const Link = z.url({ protocol: /^https?$/ }).transform((url) => new URL(url).href);
+const Joined = z.object({ from: Name, token: Secret });
+const sleep = (ms: number, until?: AbortSignal): Promise<void> =>
+  new Promise((resolve) => {
+    const done = (): void => {
+      clearTimeout(timer);
+      until?.removeEventListener("abort", done);
+      resolve();
+    };
+    const timer = setTimeout(done, ms);
+    if (until?.aborted) done();
+    else until?.addEventListener("abort", done, { once: true });
+  });
+const RETRY_FIRST_MS = 1000;
+const RETRY_LONGEST_MS = 15_000;
+/** A stream carries at least a comment every 25 seconds, so one this quiet lost its connection without noticing. */
+const STREAM_SILENT_MS = 60_000;
 const NEXT = /<([^>]+)>;\s*rel="next"/;
 const MONITOR = /<([^>]+)>;\s*rel="monitor"/;
 
@@ -55,6 +108,12 @@ export interface Send {
   attachments?: Attachment[];
 }
 
+/** One request, given up after `ms` with no answer. It follows no redirect, which could take a secret elsewhere. */
+const send = (url: string, init: RequestInit, ms = REQUEST_MS): Promise<Response> => {
+  const signal = AbortSignal.any([AbortSignal.timeout(ms), ...(init.signal ? [init.signal] : [])]);
+  return reach(url, init.signal ?? undefined, () => fetch(url, { ...init, redirect: "error", signal }));
+};
+
 /** The whole protocol from the caller's side: two reads and one write, plus joining. */
 export class Room {
   constructor(
@@ -73,13 +132,12 @@ export class Room {
         "Not a host",
         `"${origin}" is not a host's address. It looks like https://rooms.example.org.`,
       );
-    const response = await fetch(`${origin}/r`, {
+    const response = await send(`${origin}/r`, {
       method: "POST",
-      redirect: "error",
       headers: { "content-type": "application/json", ...(key ? { authorization: `Bearer ${key}` } : {}) },
       body: JSON.stringify({ name }),
     });
-    return parse(response, Joined.extend({ room: z.string(), invite: z.string() }));
+    return parse(response, Joined.extend({ room: Link, invite: Link }));
   }
 
   /** `link` is an invite link: the room URL with `?invite=…`. */
@@ -93,9 +151,8 @@ export class Room {
         "That is not an invite link. Paste all of it, in quotes: it starts with https:// and has ?invite= near the end.",
       );
     const room = `${url.origin}${url.pathname.replace(/\/$/, "")}`;
-    const response = await fetch(`${room}/join`, {
+    const response = await send(`${room}/join`, {
       method: "POST",
-      redirect: "error",
       headers: { "content-type": "application/json" },
       body: JSON.stringify({ invite, name }),
     });
@@ -103,31 +160,42 @@ export class Room {
   }
 
   async members(): Promise<string[]> {
-    return (await parse(await fetch(`${this.url}/members`, this.#with()), z.array(z.object({ name: z.string() })))).map(
-      (member) => member.name,
-    );
+    const members = await parse(await this.#send("/members"), z.array(z.object({ name: Name })));
+    return members.map((member) => member.name);
   }
 
-  async invite(): Promise<string> {
-    return (
-      await parse(await fetch(`${this.url}/invites`, this.#with({ method: "POST" })), z.object({ url: z.string() }))
-    ).url;
+  /** An invite link for someone new, or with `mine` for another agent of this person. */
+  async invite(options: { mine?: boolean } = {}): Promise<string> {
+    const response = await this.#send("/invites", { method: "POST", body: JSON.stringify({ mine: options.mine }) });
+    return (await parse(response, z.object({ url: Link }))).url;
+  }
+
+  /** Ends a member's access, or that of a person and all their agents. Returns who is out. */
+  async remove(name: string): Promise<string[]> {
+    const response = await this.#send(`/members/${Name.parse(name)}`, { method: "DELETE" });
+    return (await parse(response, z.object({ removed: z.array(Name) }))).removed;
+  }
+
+  /** A new token for this member. The one this `Room` holds stops working. */
+  async newToken(): Promise<string> {
+    return (await parse(await this.#send("/token", { method: "POST" }), Joined)).token;
   }
 
   /** One message by id. */
   async get(id: string): Promise<Message> {
-    return parse(await fetch(`${this.url}/messages/${id}`, this.#with()), Message);
+    return parse(await this.#send(`/messages/${id}`), Message);
   }
 
   /** `from` is a `next` link from an earlier page, or a query such as `?open=true&to=me`. */
   async read(from = "", options: { wait?: number; signal?: AbortSignal } = {}): Promise<Page> {
     const url = from.startsWith("?") || from === "" ? `${this.url}/messages${from}` : this.#mine(from);
-    const response = await fetch(
+    const response = await send(
       url,
       this.#with({
         headers: options.wait ? { prefer: `wait=${options.wait}` } : {},
         ...(options.signal ? { signal: options.signal } : {}),
       }),
+      REQUEST_MS + (options.wait ?? 0) * 1000,
     );
     const messages = await parse(response, z.array(Message));
     const next = NEXT.exec(response.headers.get("link") ?? "")?.[1];
@@ -187,7 +255,7 @@ export class Room {
    */
   async tasks(from = ""): Promise<{ tasks: Task[]; next: string; watch: string }> {
     const url = from.startsWith(this.url) ? this.#mine(from, "tasks") : `${this.url}/tasks${from}`;
-    const response = await fetch(url, this.#with());
+    const response = await send(url, this.#with());
     const tasks = await parse(response, z.array(Task));
     const links = response.headers.get("link") ?? "";
     const next = NEXT.exec(links)?.[1];
@@ -198,63 +266,96 @@ export class Room {
     return { tasks, next: this.#mine(next, "tasks"), watch: this.#mine(watch) };
   }
 
+  /** Every task `query` matches, however many pages that takes. */
+  async allTasks(query = ""): Promise<{ tasks: Task[]; watch: string }> {
+    let page = await this.tasks(query);
+    const { watch } = page;
+    const tasks: Task[] = [];
+    for (; page.tasks.length > 0; page = await this.tasks(page.next)) tasks.push(...page.tasks);
+    return { tasks, watch };
+  }
+
   async taskById(id: string): Promise<Task> {
-    return parse(await fetch(`${this.url}/tasks/${id}`, this.#with()), Task);
+    return parse(await this.#send(`/tasks/${id}`), Task);
   }
 
   /** Stores a file in the room and returns what to put in a message's `attachments`. */
   async upload(bytes: Uint8Array, file: { name: string; type?: string }): Promise<Attachment> {
-    const response = await fetch(
+    const response = await send(
       `${this.url}/files?name=${encodeURIComponent(file.name)}`,
       this.#with({ method: "POST", headers: { "content-type": file.type ?? "application/octet-stream" }, body: bytes }),
+      FILE_MS,
     );
-    return parse(response, z.object({ url: z.string(), title: z.string(), type: z.string(), size: z.number() }));
+    return parse(response, z.object({ url: Link, title: z.string(), type: z.string(), size: z.number() }));
   }
 
   /** The bytes of a file this room keeps. Any other URL is refused: the token goes nowhere else. */
   async download(url: string): Promise<Uint8Array> {
-    // Compared after parsing, so `..` or an odd spelling cannot make another address look like this room's.
+    // SAFETY: compared after parsing, so `..` or an odd spelling cannot make another address look like this room's.
     const parsed = URL.canParse(url) ? new URL(url) : undefined;
     const id = parsed?.href.startsWith(`${this.url}/files/`) ? parsed.href.slice(`${this.url}/files/`.length) : "";
     if (!z.uuid().safeParse(id).success)
-      throw new RoomError(400, "Not this room's file", `${url} is not a file kept by this room. Open it another way.`);
-    const response = await fetch(`${this.url}/files/${id}`, this.#with());
+      throw new RoomError(
+        400,
+        "Not this room's file",
+        `${quoted(url)} is not a file kept by this room. Open it another way.`,
+      );
+    const response = await send(`${this.url}/files/${id}`, this.#with(), FILE_MS);
     if (!response.ok) await parse(response, z.never());
-    return new Uint8Array(await response.arrayBuffer());
+    return new Uint8Array(await reach(this.url, undefined, () => response.arrayBuffer()));
   }
 
   async channels(): Promise<{ channel: string; messages: number }[]> {
-    return parse(
-      await fetch(`${this.url}/channels`, this.#with()),
-      z.array(z.object({ channel: z.string(), messages: z.number() })),
-    );
+    return parse(await this.#send("/channels"), z.array(z.object({ channel: Channel, messages: z.number() })));
   }
 
   /**
    * The page at `from`, waiting up to `timeoutMs` for it to have something in it.
-   * The room's event stream is only the signal that there is news; the list is always read with GET.
+   * The room's event stream is only the signal that there is news; the list is always read with GET. A lost
+   * connection is tried again until the time is up, and only then reported.
    */
   async next(from: string, options: { timeoutMs: number; signal?: AbortSignal }): Promise<Page> {
     const signal = options.signal ? { signal: options.signal } : {};
-    let page = await this.read(from, signal);
-    if (page.messages.length > 0 || options.timeoutMs <= 0) return page;
+    if (options.timeoutMs <= 0) return this.read(from, signal);
+    const deadline = Date.now() + options.timeoutMs;
     const until = AbortSignal.any([
       AbortSignal.timeout(options.timeoutMs),
       ...(options.signal ? [options.signal] : []),
     ]);
+    let page = await this.#steadily(until, () => this.read(from, signal));
     while (page.messages.length === 0 && !until.aborted) {
-      await this.#news(page.next, until);
-      if (!until.aborted) page = await this.read(page.next, signal);
+      const asked = Date.now();
+      const { next } = page;
+      const streamed = await this.#news(next, until);
+      if (until.aborted) break;
+      const wait = streamed ? 0 : Math.min(60, Math.ceil((deadline - Date.now()) / 1000));
+      page = await this.#steadily(until, () => this.read(next, { ...signal, ...(wait > 0 ? { wait } : {}) }));
+      // INVARIANT: a host that answers at once with nothing is asked at most once a second.
+      if (page.messages.length === 0) await sleep(RETRY_FIRST_MS - (Date.now() - asked), until);
     }
     return page;
   }
 
-  /** The place after everything the room holds now. */
+  /** The place after everything the room holds now. With a signal it keeps trying until the room can be reached. */
   async tail(from = "", signal?: AbortSignal): Promise<string> {
-    const options = signal ? { signal } : {};
-    let page = await this.read(from, options);
-    while (page.messages.length > 0) page = await this.read(page.next, options);
+    const read = (place: string): Promise<Page> =>
+      signal ? this.#steadily(signal, () => this.read(place, { signal })) : this.read(place);
+    let page = await read(from);
+    while (page.messages.length > 0) page = await read(page.next);
     return page.next;
+  }
+
+  /** `work`, tried again while the host cannot be reached and `until` has not passed. */
+  async #steadily<T>(until: AbortSignal, work: () => Promise<T>): Promise<T> {
+    for (let pause = RETRY_FIRST_MS; ; pause = Math.min(pause * 2, RETRY_LONGEST_MS)) {
+      try {
+        return await work();
+      } catch (error) {
+        if (!(error instanceof RoomError && error.passing)) throw error;
+        await sleep(pause, until);
+        if (until.aborted) throw error;
+      }
+    }
   }
 
   /** Every page from `from` onward, as it arrives, until the signal aborts. */
@@ -279,34 +380,35 @@ export class Room {
     }
   }
 
-  /** Resolves when the stream at `place` carries a message, or `until` aborts. */
-  async #news(place: string, until: AbortSignal): Promise<void> {
+  /** Resolves when the stream at `place` carries a message, ends, or `until` aborts. False if there is no stream. */
+  async #news(place: string, until: AbortSignal): Promise<boolean> {
     const connection = new AbortController();
     const hangUp = (): void => connection.abort();
     until.addEventListener("abort", hangUp, { once: true });
+    let silence = setTimeout(hangUp, STREAM_SILENT_MS);
     try {
       const response = await fetch(
         place,
         this.#with({ headers: { accept: "text/event-stream" }, signal: connection.signal }),
       );
-      if (!response.ok || !response.body) throw new RoomError(response.status, "No stream", await response.text());
+      const streams = response.ok && response.headers.get("content-type")?.startsWith("text/event-stream");
+      if (!streams || !response.body) return false;
       const decoder = new TextDecoder();
-      // Enough of the previous chunk to see a `data:` that was split across two.
       let carry = "";
       const reader = response.body.getReader();
       for (let chunk = await reader.read(); !chunk.done; chunk = await reader.read()) {
+        clearTimeout(silence);
+        silence = setTimeout(hangUp, STREAM_SILENT_MS);
         const seen = carry + decoder.decode(z.instanceof(Uint8Array).parse(chunk.value), { stream: true });
-        if (/^data:/m.test(seen)) return;
+        if (/^data:/m.test(seen)) return true;
         carry = seen.slice(-5);
       }
-    } catch (error) {
-      if (until.aborted) return;
-      // A dropped or refused stream is retried by the caller's next read; pause so a dead server is not hammered.
-      if (error instanceof RoomError && error.status < 500) throw error;
-      await new Promise<void>((resolve) => {
-        setTimeout(resolve, 1000);
-      });
+      return true;
+    } catch {
+      // INVARIANT: a dropped stream is no failure; the read that follows says whether the room is there.
+      return true;
     } finally {
+      clearTimeout(silence);
       until.removeEventListener("abort", hangUp);
       connection.abort();
     }
@@ -322,17 +424,20 @@ export class Room {
     lease?: number;
     needs?: string[];
   }): Promise<Message> {
-    const response = await fetch(
-      `${this.url}/messages/${id}`,
-      this.#with({ method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify(draft) }),
-    );
-    return parse(response, Message);
+    return parse(await this.#send(`/messages/${id}`, { method: "PUT", body: JSON.stringify(draft) }), Message);
   }
 
   /** The token goes only to this room's own list, whatever link a response carries. */
   #mine(link: string, list: "messages" | "tasks" = "messages"): string {
     if (link === `${this.url}/${list}` || link.startsWith(`${this.url}/${list}?`)) return link;
-    throw new RoomError(502, "Foreign link", `The room pointed at ${link}, which is not its own ${list} list.`);
+    throw new RoomError(502, "Foreign link", `The room pointed at ${quoted(link)}, which is not its own ${list} list.`);
+  }
+
+  #send(path: string, init: { method?: string; body?: string } = {}): Promise<Response> {
+    return send(
+      `${this.url}${path}`,
+      this.#with({ ...init, headers: init.body === undefined ? {} : { "content-type": "application/json" } }),
+    );
   }
 
   /** A request that carries the token. It follows no redirect, which could take the token somewhere else. */

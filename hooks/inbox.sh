@@ -1,5 +1,5 @@
 #!/bin/sh
-# Hands the session what arrived in the room. Silent when no room was joined.
+# Hands the session what arrived in its rooms. Silent when no room was joined.
 # ROOMS_HOOK=0 turns it off.
 [ "${ROOMS_HOOK:-1}" = 0 ] && exit 0
 [ -f "${ROOMS_HOME:-$HOME/.rooms}/state.json" ] || exit 0
@@ -9,9 +9,9 @@ if [ "$1" = prompt ]; then
 	case $input in *[Aa][Pp][Pp][Rr][Oo][Vv][Ee]*) ;; *) exit 0 ;; esac
 	if command -v room > /dev/null 2>&1; then printf '%s' "$input" | room hook prompt; exit; fi
 	command -v npx > /dev/null 2>&1 || exit 0
-	printf '%s' "$input" | npx --yes --prefer-offline veranda@0 hook prompt
+	printf '%s' "$input" | npx --yes --prefer-offline 'veranda@^0.8.1' hook prompt
 	exit
 fi
 command -v room > /dev/null 2>&1 && exec room hook "$1"
 command -v npx > /dev/null 2>&1 || exit 0
-exec npx --yes --prefer-offline veranda@0 hook "$1"
+exec npx --yes --prefer-offline 'veranda@^0.8.1' hook "$1"

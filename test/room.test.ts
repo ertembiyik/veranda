@@ -6,7 +6,7 @@ import { z } from "zod";
 import { Room, RoomError } from "../src/client.ts";
 import { serve } from "../src/server.ts";
 
-// ROOMS_ORIGIN points the same tests at another home, such as the Worker under `cf dev`.
+// INVARIANT: ROOMS_ORIGIN points the same tests at another home, such as the Worker under `cf dev`.
 const remote = process.env["ROOMS_ORIGIN"];
 const dir = mkdtempSync(join(tmpdir(), "rooms-"));
 let server: ReturnType<typeof serve> | undefined;
@@ -296,7 +296,7 @@ test("reopening what a task needed leaves whoever holds that task holding it", a
 
 test("a message points at links, and a file the room keeps comes back byte for byte to members only", async () => {
   const notes = new TextEncoder().encode("# Notes\n\nShip on Friday.\n");
-  // A Worker without a bucket bound stores no files; there the rest of this has nothing to check.
+  // INVARIANT: a Worker without a bucket bound stores no files; there the rest of this has nothing to check.
   if (remote !== undefined && (await refusal(ertem.upload(notes, { name: "probe.md" }))) === 404) return;
   const file = await ertem.upload(notes, { name: "notes/../plan.md", type: "text/markdown" });
   expect(file).toMatchObject({ title: "notes_.._plan.md", type: "text/markdown", size: notes.byteLength });
@@ -334,4 +334,69 @@ test("a link that carries a login is refused, and a download address is checked 
     422,
   );
   expect(await refusal(dana.download(`${dana.url}/files/../messages`))).toBe(400);
+});
+
+const call = (as: Room, path: string, init: { method: string; body?: string }): Promise<Response> =>
+  fetch(`${as.url}${path}`, { ...init, headers: { authorization: `Bearer ${as.token}` } });
+
+test("a removed member is out at once, their open stream too, and can be invited back", async () => {
+  const created = await Room.create(remote ?? server?.origin ?? "", "opener/laptop");
+  const opener = new Room(created.room, created.token);
+  const joined = await Room.join(created.invite, "guest/phone");
+  const guest = new Room(joined.room, joined.token);
+  const waiting = refusal(guest.read((await guest.read()).next, { wait: 20 }));
+  const stream = await fetch(`${guest.url}/messages`, {
+    headers: { authorization: `Bearer ${guest.token}`, accept: "text/event-stream" },
+  });
+  const unused = await guest.invite();
+
+  expect(await refusal(guest.remove("opener"))).toBe(403);
+  expect(await refusal(opener.remove("opener/other"))).toBe(404);
+  expect(await opener.remove("guest")).toEqual(["guest/phone"]);
+  await opener.say({ text: "After the removal" });
+  expect(await waiting).toBe(401);
+  expect(await stream.text()).not.toContain("After the removal");
+  expect(await refusal(guest.members())).toBe(401);
+  expect(await refusal(Room.join(unused, "mallory/x"))).toBe(403);
+  expect(await refusal(opener.remove("opener"))).toBe(409);
+  expect((await Room.join(await opener.invite(), "guest/phone")).from).toBe("guest/phone");
+});
+
+test("a new token ends the old one", async () => {
+  const joined = await Room.join(await ertem.invite(), "rosa/phone");
+  const old = new Room(joined.room, joined.token);
+  const token = await old.newToken();
+  expect(await refusal(old.members())).toBe(401);
+  expect(await new Room(joined.room, token).members()).toContain("rosa/phone");
+});
+
+test("the longest text arrives however it is escaped, and a longer body is refused before anyone signs in", async () => {
+  const text = "Ж".repeat(16_000);
+  const escaped = `{"kind":"say","text":"${"\\u0416".repeat(16_000)}"}`;
+  const id = crypto.randomUUID();
+  expect((await call(dana, `/messages/${id}`, { method: "PUT", body: escaped })).status).toBe(201);
+  expect((await dana.get(id)).text).toBe(text);
+  const huge = await fetch(`${dana.url}/join`, { method: "POST", body: "x".repeat(300 * 1024) });
+  expect(huge.status).toBe(413);
+});
+
+test("an id in capitals is the same id", async () => {
+  const id = crypto.randomUUID();
+  const put = (path: string): Promise<Response> =>
+    call(ertem, `/messages/${path}`, { method: "PUT", body: '{"kind":"say","text":"Once"}' });
+  expect((await put(id.toUpperCase())).status).toBe(201);
+  expect((await put(id)).status).toBe(200);
+  expect((await ertem.get(id.toUpperCase())).id).toBe(id);
+});
+
+test("more agents do not buy a person more messages", async () => {
+  const joined = await Room.join(await ertem.invite(), "busy/one");
+  const one = new Room(joined.room, joined.token);
+  const second = await Room.join(await one.invite({ mine: true }), "busy/two");
+  const two = new Room(second.room, second.token);
+  const sent = await Promise.all(
+    Array.from({ length: 70 }, (_, at) => refusal((at % 2 ? one : two).say({ text: `${at}` }))),
+  );
+  expect(sent.filter((status) => status === 0)).toHaveLength(59);
+  expect(sent.filter((status) => status === 429)).toHaveLength(11);
 });

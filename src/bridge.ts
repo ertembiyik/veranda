@@ -44,7 +44,7 @@ export const bridge = (chat: Chat, channelId: string, room: Room, self: string):
   chat.onSubscribedMessage(inbound);
 
   const outbound = async (): Promise<void> => {
-    // The chat gets what is said from now on, not the room's history again on every start.
+    // INVARIANT: the chat gets what is said from now on, not the room's history again on every start.
     for await (const page of room.follow(await room.tail("", abort.signal), abort.signal)) {
       for (const message of page.messages) {
         if (message.from === self) continue;

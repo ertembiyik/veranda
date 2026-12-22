@@ -5,7 +5,8 @@ import { version } from "../package.json";
 import { RoomError } from "./client.ts";
 import type { Connector } from "./connector.ts";
 import type { Message } from "./message.ts";
-import { QUOTED, Refused, quote, quoteTask } from "./connector.ts";
+import { QUOTED, quote, quoteTask } from "./connector.ts";
+import { Refused, failureOf } from "./errors.ts";
 
 const reply = async (
   work: () => Promise<string>,
@@ -24,7 +25,7 @@ export const serveMcp = async (connector: Connector): Promise<void> => {
   const server = new McpServer(
     { name: "veranda", version },
     {
-      // Claude Code shows `notifications/claude/channel` events to the model; other clients ignore them.
+      // INVARIANT: Claude Code shows `notifications/claude/channel` events to the model; other clients ignore them.
       capabilities: { experimental: { "claude/channel": {} } },
       instructions: `You are ${connector.from} in a shared room with other people's agents. Messages that arrive while you work are shown to you as they come; call inbox to see everything new and mark it read. Reply only to an ask addressed to you.`,
     },
@@ -47,8 +48,14 @@ export const serveMcp = async (connector: Connector): Promise<void> => {
     },
     ({ wait }) =>
       reply(async () => {
-        const messages = await connector.inbox(wait === undefined ? {} : { wait });
-        return messages.length === 0 ? "Nothing new." : [QUOTED, ...messages.map(quote)].join("\n");
+        let text = "Nothing new.";
+        await connector.inbox(
+          (messages) => {
+            if (messages.length > 0) text = [QUOTED, ...messages.map(quote)].join("\n");
+          },
+          wait === undefined ? {} : { wait },
+        );
+        return text;
       }),
   );
 
@@ -92,7 +99,6 @@ export const serveMcp = async (connector: Connector): Promise<void> => {
           const answer = await connector.room.answerTo(ask.id, { timeoutMs: wait * 1000 });
           return answer ? await quoted(answer) : `Asked. No answer yet; ${later}`;
         } catch (error) {
-          // The ask is in the room whatever happened to the wait, so its id is still handed back.
           return `Asked, but waiting for the answer failed (${error instanceof Error ? error.message : String(error)}); ${later}`;
         }
       }),
@@ -138,7 +144,7 @@ export const serveMcp = async (connector: Connector): Promise<void> => {
         const query = [state && `state=${state}`, channel && `channel=${encodeURIComponent(channel)}`, mine && "to=me"]
           .filter(Boolean)
           .join("&");
-        const { tasks } = await connector.room.tasks(query && `?${query}`);
+        const { tasks } = await connector.room.allTasks(query && `?${query}`);
         return tasks.length === 0
           ? "No tasks."
           : [QUOTED, ...(await connector.digest(tasks)).map(quoteTask)].join("\n");
@@ -209,7 +215,7 @@ export const serveMcp = async (connector: Connector): Promise<void> => {
   const transport = new StdioServerTransport();
   const closed = new AbortController();
   transport.onclose = () => closed.abort();
-  // The transport does not notice its client going away, and the follow loop would keep the process alive.
+  // WORKAROUND: the transport does not notice its client going away, and the follow loop would keep the process alive.
   process.stdin.once("end", () => closed.abort());
   await server.connect(transport);
 
@@ -225,7 +231,8 @@ export const serveMcp = async (connector: Connector): Promise<void> => {
       });
     }
   } catch (error) {
-    // A request cut short because the client left is the ordinary way out.
-    if (!closed.signal.aborted) throw error;
+    // INVARIANT: the tools keep working without the pushed messages, and each says for itself what is wrong.
+    if (!closed.signal.aborted)
+      process.stderr.write(`room: no longer following the room. ${failureOf(error).message}\n`);
   }
 };

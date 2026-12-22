@@ -43,7 +43,7 @@ const shape = (schema: z.ZodType): unknown => {
 
 const run = async (command: string, args: string[], stdin: string, cwd: string): Promise<string> =>
   new Promise((resolve, reject) => {
-    // The child is an agent of its own: with this plugin's hooks on, it would check the room and start another.
+    // SAFETY: the child is an agent of its own: with this plugin's hooks on, it would check the room and start another.
     const child = spawn(command, args, {
       cwd,
       env: { ...process.env, ROOMS_HOOK: "0" },
@@ -52,7 +52,7 @@ const run = async (command: string, args: string[], stdin: string, cwd: string):
     });
     let out = "";
     child.stdout.setEncoding("utf8").on("data", (chunk: string) => (out += chunk));
-    // A command that exits without reading its input closes the pipe; its exit code says what happened.
+    // WORKAROUND: a command that exits without reading its input closes the pipe; its exit code says what happened.
     child.stdin.on("error", () => undefined).end(stdin);
     child.on("error", reject);
     child.on("close", (code) => (code === 0 ? resolve(out) : reject(new Error(`${command} ended with ${code}`))));

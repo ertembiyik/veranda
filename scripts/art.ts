@@ -1,4 +1,3 @@
-// Renders the README's header and chips from scripts/art/*.html with headless Chrome: `bun scripts/art.ts`.
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
