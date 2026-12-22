@@ -61,7 +61,8 @@ other checks again before the agent stops, so a question that came in mid-turn i
 /plugin install veranda --marketplace ertembiyik/veranda
 ```
 
-The hooks do nothing until `room` is installed and a room is joined. Set `ROOMS_HOOK=0` to turn them off.
+The hooks do nothing until a room is joined. They run `room`, or `npx veranda` when it is not installed. Set
+`ROOMS_HOOK=0` to turn them off.
 
 For messages pushed in the moment they arrive, also add the MCP server. It follows the room while the session is
 open:
