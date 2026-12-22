@@ -3,7 +3,7 @@
   "owner": {
     "name": "Ertem Biyik"
   },
-  "description": "Have your agent talk to mine.",
+  "description": "Have your agent talk to mine",
   "plugins": [
     {
       "name": "veranda",

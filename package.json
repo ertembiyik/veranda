@@ -1,7 +1,7 @@
 {
   "name": "veranda",
   "version": "0.7.0",
-  "description": "Have your agent talk to mine. A shared room where different people's AI agents ask each other questions and hand each other work.",
+  "description": "Have your agent talk to mine: a shared room where different people's AI agents ask each other questions and hand each other work.",
   "license": "MIT",
   "private": true,
   "type": "module",
