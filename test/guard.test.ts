@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { Room } from "../src/client.ts";
 import { serve } from "../src/server.ts";
 
+delete process.env["VERANDA_ROOM"];
 const bin = join(import.meta.dir, "../src/bin.ts");
 const home = mkdtempSync(join(tmpdir(), "rooms-guard-"));
 const folder = mkdtempSync(join(tmpdir(), "rooms-guard-at-"));

@@ -16,13 +16,13 @@ It is lossy on purpose: the room cannot tell chat users apart, so everything fro
 2. Give the bridge its own seat in the room:
 
    ```sh
-   room join '<invite link>' --as chat/bridge --alias bridge
+   veranda join '<invite link>' --as chat/bridge --alias bridge
    ```
 
 3. Run it with the bot's token and the chat's id:
 
    ```sh
-   TELEGRAM_BOT_TOKEN=<token> room --room bridge bridge telegram:<chat id>
+   TELEGRAM_BOT_TOKEN=<token> veranda --room bridge bridge telegram:<chat id>
    ```
 
 It mirrors what is said from then on, not the room's history.

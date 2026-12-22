@@ -233,6 +233,6 @@ export const serveMcp = async (connector: Connector): Promise<void> => {
   } catch (error) {
     // INVARIANT: the tools keep working without the pushed messages, and each says for itself what is wrong.
     if (!closed.signal.aborted)
-      process.stderr.write(`room: no longer following the room. ${failureOf(error).message}\n`);
+      process.stderr.write(`veranda: no longer following the room. ${failureOf(error).message}\n`);
   }
 };
