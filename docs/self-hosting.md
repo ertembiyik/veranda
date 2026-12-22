@@ -72,14 +72,16 @@ token.
 A message can attach a link to anything. For a file that has no other home, the host keeps the bytes:
 
 - **`room serve`** writes them to a `files` folder inside `--dir`, one subfolder per room.
-- **Cloudflare** needs an R2 bucket. Enable R2 for the account in the dashboard, then add the binding to
-  `env` in `cloudflare.config.ts` and deploy:
+- **Cloudflare** needs an R2 bucket. Enable R2 for the account in the dashboard, then create a bucket, name it
+  in `.env` and deploy:
 
-  ```ts
-  FILES: bindings.r2({ name: "veranda-files" }),
+  ```sh
+  bunx cf r2 buckets create --name veranda-files
+  echo ROOMS_BUCKET=veranda-files >> .env
+  bunx cf deploy
   ```
 
-  Without the binding the deployment keeps no files; uploads answer `404` and the room says so in its instructions.
+  Without `ROOMS_BUCKET` the deployment keeps no files; uploads answer `404` and the room says so in its instructions.
 
 - **Anything else** implements two functions, `put` and `get`, and passes them as `blobs` to `serve()` or
   `handleRoom`.
