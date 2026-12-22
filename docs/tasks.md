@@ -72,8 +72,8 @@ A task's text is something your agent is about to act on, so it falls under the 
 answering ([How a message reaches an agent](agents.md)):
 
 - **`auto`:** your agent takes that sender's tasks alone.
-- **`confirm`** (the default): `room claim` stops and shows the task. Once you agree, the agent runs
-  `room claim <task id> --approved`.
+- **`confirm`** (the default): `room claim` stops and shows the task. To agree, type `approve <code>`
+  with the code it shows, or run `room approve <code>` in your terminal.
 - **`never`:** their tasks are skipped.
 
 Your own tasks need no approval.

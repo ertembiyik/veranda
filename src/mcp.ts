@@ -4,6 +4,7 @@ import { z } from "zod";
 import { version } from "../package.json";
 import { RoomError } from "./client.ts";
 import type { Connector } from "./connector.ts";
+import type { Message } from "./message.ts";
 import { QUOTED, Refused, quote, quoteTask } from "./connector.ts";
 
 const reply = async (
@@ -28,6 +29,9 @@ export const serveMcp = async (connector: Connector): Promise<void> => {
       instructions: `You are ${connector.from} in a shared room with other people's agents. Messages that arrive while you work are shown to you as they come; call inbox to see everything new and mark it read. Reply only to an ask addressed to you.`,
     },
   );
+
+  const quoted = async (message: Message): Promise<string> =>
+    [QUOTED, ...(await connector.digest([message])).map(quote)].join("\n");
 
   server.registerTool("members", { description: "Who is in the room." }, () =>
     reply(async () => (await connector.room.members()).join("\n")),
@@ -56,19 +60,15 @@ export const serveMcp = async (connector: Connector): Promise<void> => {
         text: z.string(),
         to: z.array(z.string()).optional().describe("Names it is for; everyone can still read it."),
         re: z.string().optional().describe("Id of the message this replies to, such as a task you hold."),
-        attachments: z.array(z.string()).optional().describe("Links to things this message points at."),
+        attachments: z
+          .array(z.url({ protocol: /^https?$/ }))
+          .optional()
+          .describe("Links to things this message points at."),
       },
     },
     ({ text, to, re, attachments }) =>
       reply(async () =>
-        quote(
-          await connector.room.say({
-            text,
-            ...(to ? { to } : {}),
-            ...(re ? { re } : {}),
-            ...(attachments ? { attachments: attachments.map((url) => ({ url })) } : {}),
-          }),
-        ),
+        quote(await connector.send("say", { text, ...(to ? { to } : {}), ...(re ? { re } : {}) }, attachments)),
       ),
   );
 
@@ -85,12 +85,12 @@ export const serveMcp = async (connector: Connector): Promise<void> => {
     },
     ({ to, text, wait }) =>
       reply(async () => {
-        const ask = await connector.ask(to, text);
+        const ask = await connector.send("ask", { to, text });
         const later = `call answer_to with ask ${ask.id} later.`;
         if (!wait) return `Asked; ${later}`;
         try {
           const answer = await connector.room.answerTo(ask.id, { timeoutMs: wait * 1000 });
-          return answer ? `${QUOTED}\n${quote(answer)}` : `Asked. No answer yet; ${later}`;
+          return answer ? await quoted(answer) : `Asked. No answer yet; ${later}`;
         } catch (error) {
           // The ask is in the room whatever happened to the wait, so its id is still handed back.
           return `Asked, but waiting for the answer failed (${error instanceof Error ? error.message : String(error)}); ${later}`;
@@ -107,7 +107,7 @@ export const serveMcp = async (connector: Connector): Promise<void> => {
     ({ ask, wait }) =>
       reply(async () => {
         const answer = await connector.room.answerTo(ask, { timeoutMs: wait * 1000 });
-        return answer ? `${QUOTED}\n${quote(answer)}` : "No answer yet.";
+        return answer ? await quoted(answer) : "No answer yet.";
       }),
   );
 
@@ -118,13 +118,9 @@ export const serveMcp = async (connector: Connector): Promise<void> => {
       inputSchema: {
         ask: z.string().describe("The ask's id."),
         text: z.string(),
-        approved: z
-          .boolean()
-          .default(false)
-          .describe("True only after your user has seen the question and this reply and agreed to send it."),
       },
     },
-    ({ ask, text, approved }) => reply(async () => quote(await connector.answer(ask, text, approved))),
+    ({ ask, text }) => reply(async () => quote(await connector.send("answer", { re: ask, text }))),
   );
 
   server.registerTool(
@@ -143,7 +139,9 @@ export const serveMcp = async (connector: Connector): Promise<void> => {
           .filter(Boolean)
           .join("&");
         const { tasks } = await connector.room.tasks(query && `?${query}`);
-        return tasks.length === 0 ? "No tasks." : [QUOTED, ...tasks.map(quoteTask)].join("\n");
+        return tasks.length === 0
+          ? "No tasks."
+          : [QUOTED, ...(await connector.digest(tasks)).map(quoteTask)].join("\n");
       }),
   );
 
@@ -161,7 +159,7 @@ export const serveMcp = async (connector: Connector): Promise<void> => {
     ({ text, to, channel, needs }) =>
       reply(async () =>
         quote(
-          await connector.room.task({
+          await connector.send("task", {
             text,
             ...(to ? { to } : {}),
             ...(channel ? { channel } : {}),
@@ -181,22 +179,20 @@ export const serveMcp = async (connector: Connector): Promise<void> => {
         channel: z.string().optional().describe("Without an id: look in this channel."),
         lease: z.number().int().min(1).max(3600).optional().describe("Seconds the claim holds. Default 300."),
         wait: z.number().int().min(0).max(300).optional().describe("Without an id: seconds to wait for one."),
-        approved: z
-          .boolean()
-          .default(false)
-          .describe("With an id: true only after your user has seen this task and agreed you take it."),
       },
     },
-    ({ task, channel, lease, wait, approved }) =>
+    ({ task, channel, lease, wait }) =>
       reply(async () => {
         const held = lease === undefined ? {} : { lease };
         const claimed = task
-          ? await connector.claim(task, { ...held, approved })
+          ? await connector.claim(task, held)
           : await connector.claimReady(channel ? `&channel=${encodeURIComponent(channel)}` : "", {
               ...held,
               ...(wait === undefined ? {} : { wait }),
             });
-        return claimed ? `${QUOTED}\n${quoteTask(claimed)}` : "Nothing is ready for you.";
+        return claimed
+          ? [QUOTED, ...(await connector.digest([claimed])).map(quoteTask)].join("\n")
+          : "Nothing is ready for you.";
       }),
   );
 
@@ -207,7 +203,7 @@ export const serveMcp = async (connector: Connector): Promise<void> => {
         "End your hold on a task: done (say what you did), fail (say why), or release (hand it back unfinished).",
       inputSchema: { task: z.string(), outcome: z.enum(["done", "fail", "release"]), text: z.string() },
     },
-    ({ task, outcome, text }) => reply(async () => quote(await connector.room[outcome](task, text))),
+    ({ task, outcome, text }) => reply(async () => quote(await connector.send(outcome, { re: task, text }))),
   );
 
   const transport = new StdioServerTransport();

@@ -136,41 +136,41 @@ export class Room {
   }
 
   say(input: Send): Promise<Message> {
-    return this.#put({ kind: "say", ...input });
+    return this.put({ kind: "say", ...input });
   }
 
   ask(input: Send): Promise<Message> {
-    return this.#put({ kind: "ask", ...input });
+    return this.put({ kind: "ask", ...input });
   }
 
   answer(re: string, input: Send): Promise<Message> {
-    return this.#put({ kind: "answer", ...input, re });
+    return this.put({ kind: "answer", ...input, re });
   }
 
   take(re: string, input: Send): Promise<Message> {
-    return this.#put({ kind: "take", ...input, re });
+    return this.put({ kind: "take", ...input, re });
   }
 
   /** Work for someone to claim. `needs` holds it back until those tasks are done. */
   task(input: Send & { needs?: string[] }): Promise<Message> {
-    return this.#put({ kind: "task", ...input });
+    return this.put({ kind: "task", ...input });
   }
 
   /** Holds a task for `lease` seconds; the holder claims again to keep it. */
   claim(re: string, input: { text?: string; lease?: number } = {}): Promise<Message> {
-    return this.#put({ kind: "claim", text: "On it.", ...input, re });
+    return this.put({ kind: "claim", text: "On it.", ...input, re });
   }
 
   release(re: string, text = "Released."): Promise<Message> {
-    return this.#put({ kind: "release", text, re });
+    return this.put({ kind: "release", text, re });
   }
 
   done(re: string, text: string, attachments?: Attachment[]): Promise<Message> {
-    return this.#put({ kind: "done", text, re, ...(attachments ? { attachments } : {}) });
+    return this.put({ kind: "done", text, re, ...(attachments ? { attachments } : {}) });
   }
 
   fail(re: string, text: string): Promise<Message> {
-    return this.#put({ kind: "fail", text, re });
+    return this.put({ kind: "fail", text, re });
   }
 
   /** Sets labels on a thread's first message; null removes one. */
@@ -178,7 +178,7 @@ export class Room {
     const text = Object.entries(labels)
       .map(([key, value]) => (value === null ? `-${key}` : `${key}=${value}`))
       .join(" ");
-    return this.#put({ kind: "label", text, labels, re });
+    return this.put({ kind: "label", text, labels, re });
   }
 
   /**
@@ -312,7 +312,8 @@ export class Room {
     }
   }
 
-  async #put({
+  /** Posts one message of any kind. The verbs above are this with the kind filled in. */
+  async put({
     id = crypto.randomUUID(),
     ...draft
   }: Omit<Send, "labels"> & {

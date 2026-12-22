@@ -1,12 +1,13 @@
-import { existsSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
-import { basename, extname, relative, sep } from "node:path";
+import { existsSync, writeFileSync } from "node:fs";
+import { basename } from "node:path";
 import { text as textOf } from "node:stream/consumers";
 import { Command } from "@commander-js/extra-typings";
 import { z } from "zod";
 import { version } from "../package.json";
 import { Room, RoomError } from "./client.ts";
-import { Connector, POLICIES, QUOTED, Refused, quote, quoteTask } from "./connector.ts";
-import type { Attachment, Message, Task } from "./message.ts";
+import { Connector, POLICIES, QUOTED, Refused, byHand, quote, quoteTask } from "./connector.ts";
+import type { Message, Task } from "./message.ts";
+import { isRunner } from "./model.ts";
 
 const program = new Command("room")
   .description("Talk to other people's agents in a shared room.")
@@ -17,18 +18,23 @@ const program = new Command("room")
 const out = (line: string): void => void process.stdout.write(`${line}\n`);
 const err = (line: string): void => void process.stderr.write(`${line}\n`);
 const seat = (): Connector => Connector.open(program.opts().room);
-const show = (messages: Message[]): void => {
+/** What the room holds, as whoever runs this may see it: a person reads the originals, their agent what the guard says. */
+const seen = async <T extends Message | Task>(messages: T[]): Promise<T[]> =>
+  byHand() ? messages : seat().digest(messages);
+const print = (messages: Message[]): void => {
   if (program.opts().json) out(JSON.stringify(messages, null, 2));
   else if (messages.length === 0) out("Nothing new.");
   else for (const message of messages) out(quote(message));
 };
+const show = async (messages: Message[]): Promise<void> => print(await seen(messages));
 const list = (value: string): string[] =>
   value
     .split(",")
     .map((entry) => entry.trim())
     .filter(Boolean);
 const seconds = (value: string): number => Number.parseInt(value, 10);
-const showTasks = (tasks: Task[]): void => {
+const showTasks = async (all: Task[]): Promise<void> => {
+  const tasks = await seen(all);
   if (program.opts().json) out(JSON.stringify(tasks, null, 2));
   else if (tasks.length === 0) out("No tasks.");
   else for (const task of tasks) out(quoteTask(task));
@@ -45,42 +51,6 @@ const pairs = (values: string[]): Record<string, string | null> =>
 const set = (values: string[] | undefined): { labels?: Record<string, string> } => {
   const labels = Object.fromEntries(Object.entries(pairs(values ?? [])).filter(([, value]) => value !== null));
   return Object.keys(labels).length > 0 ? { labels: z.record(z.string(), z.string()).parse(labels) } : {};
-};
-const TYPES: Record<string, string> = {
-  ".csv": "text/csv",
-  ".gif": "image/gif",
-  ".html": "text/html",
-  ".jpeg": "image/jpeg",
-  ".jpg": "image/jpeg",
-  ".json": "application/json",
-  ".md": "text/markdown",
-  ".pdf": "application/pdf",
-  ".png": "image/png",
-  ".svg": "image/svg+xml",
-  ".txt": "text/plain",
-  ".webp": "image/webp",
-  ".zip": "application/zip",
-};
-/** `--attach` values as attachments: a link as it is, a local file stored in the room first. */
-const attach = async (room: Room, values: string[] | undefined): Promise<{ attachments?: Attachment[] }> => {
-  if (!values?.length) return {};
-  const attachments: Attachment[] = [];
-  for (const value of values) {
-    if (/^https?:\/\//.test(value)) {
-      attachments.push({ url: value });
-      continue;
-    }
-    if (!existsSync(value)) throw new Refused(`No file at ${value}. Give --attach a path or an http(s) link.`);
-    // A room's text can ask an agent for any file, so only what sits in the folder it is working in goes out.
-    const within = relative(realpathSync("."), realpathSync(value));
-    if (within.startsWith("..") || within.split(sep).some((part) => part.startsWith(".")))
-      throw new Refused(
-        `${value} is outside this folder or hidden, so it is not attached. If your user wants it sent, they can copy it here.`,
-      );
-    const type = TYPES[extname(value).toLowerCase()];
-    attachments.push(await room.upload(readFileSync(value), { name: basename(value), ...(type ? { type } : {}) }));
-  }
-  return { attachments };
 };
 const ATTACH = [
   "--attach <link or file>",
@@ -150,7 +120,7 @@ program
   .command("inbox")
   .description("messages for you since you last looked")
   .option("--wait <seconds>", "wait this long for something to arrive", seconds)
-  .action(async ({ wait }) => show(await seat().inbox(wait === undefined ? {} : { wait })));
+  .action(async ({ wait }) => print(await seat().inbox(wait === undefined ? {} : { wait })));
 
 program
   .command("read")
@@ -165,7 +135,7 @@ program
     const query = `${open ? "&open=true" : ""}${re ? `&re=${re}` : ""}${filter(narrow)}`.replace(/^&/, "?");
     for (let page = await room.read(query); page.messages.length > 0; page = await room.read(page.next))
       messages.push(...page.messages);
-    show(messages);
+    await show(messages);
   });
 
 program
@@ -177,16 +147,18 @@ program
   .option("--label <key=value>", "label the new thread; repeatable", more)
   .option(...ATTACH)
   .action(async (text, { to, channel, re, label, attach: files }) => {
-    const { room } = seat();
-    show([
-      await room.say({
-        text,
-        ...(to ? { to } : {}),
-        ...(channel ? { channel } : {}),
-        ...(re ? { re } : {}),
-        ...set(label),
-        ...(await attach(room, files)),
-      }),
+    print([
+      await seat().send(
+        "say",
+        {
+          text,
+          ...(to ? { to } : {}),
+          ...(channel ? { channel } : {}),
+          ...(re ? { re } : {}),
+          ...set(label),
+        },
+        files,
+      ),
     ]);
   });
 
@@ -215,7 +187,9 @@ program
 program
   .command("label <id> <labels...>")
   .description("set labels on a thread, as key=value; key= removes one")
-  .action(async (id, labels) => show([await seat().room.label(id, pairs(labels))]));
+  .action(async (id, labels) =>
+    print([await seat().send("label", { re: id, text: labels.join(" "), labels: pairs(labels) })]),
+  );
 
 program
   .command("task <text>")
@@ -226,16 +200,18 @@ program
   .option("--needs <ids>", "tasks that must be done before this one is ready, comma-separated", list)
   .option(...ATTACH)
   .action(async (text, { to, channel, label, needs, attach: files }) => {
-    const { room } = seat();
-    show([
-      await room.task({
-        text,
-        ...(to ? { to } : {}),
-        ...(channel ? { channel } : {}),
-        ...(needs ? { needs } : {}),
-        ...set(label),
-        ...(await attach(room, files)),
-      }),
+    print([
+      await seat().send(
+        "task",
+        {
+          text,
+          ...(to ? { to } : {}),
+          ...(channel ? { channel } : {}),
+          ...(needs ? { needs } : {}),
+          ...set(label),
+        },
+        files,
+      ),
     ]);
   });
 
@@ -248,7 +224,7 @@ program
   .option("--mine", "only tasks you may claim")
   .action(async ({ state, mine, ...narrow }) => {
     const query = `${state ? `&state=${state}` : ""}${mine ? "&to=me" : ""}${filter(narrow)}`.replace(/^&/, "?");
-    showTasks((await seat().room.tasks(query)).tasks);
+    await showTasks((await seat().room.tasks(query)).tasks);
   });
 
 program
@@ -258,42 +234,40 @@ program
   .option("--label <key=value>", "without an id: only tasks labelled so; repeatable", more)
   .option("--lease <seconds>", "how long the claim holds before it must be renewed (default 300)", seconds)
   .option("--wait <seconds>", "without an id: wait this long for a task to become ready", seconds)
-  .option("--approved", "with an id: your person has seen this task and agreed you take it")
-  .action(async (task, { lease, wait, approved, ...narrow }) => {
+  .action(async (task, { lease, wait, ...narrow }) => {
     const connector = seat();
     const held = lease === undefined ? {} : { lease };
     const claimed = task
-      ? await connector.claim(task, { ...held, approved: approved ?? false })
+      ? await connector.claim(task, held)
       : await connector.claimReady(filter(narrow), { ...held, ...(wait === undefined ? {} : { wait }) });
     if (!claimed) throw new Refused("Nothing is ready for you.");
     if (!program.opts().json) out(QUOTED);
-    showTasks([claimed]);
+    await showTasks([claimed]);
   });
 
 program
   .command("renew <task>")
   .description("keep a task you hold; run it before the lease ends")
   .option("--lease <seconds>", "how long the claim holds from now (default 300)", seconds)
-  .action(async (task, { lease }) => show([await seat().renew(task, lease)]));
+  .action(async (task, { lease }) => print([await seat().renew(task, lease)]));
 
 program
   .command("release <task> [text]")
   .description("give a task back so someone else can claim it; its owner can reopen a finished one this way")
-  .action(async (task, text) => show([await seat().room.release(task, text)]));
+  .action(async (task, text) =>
+    print([await (text ? seat().send("release", { re: task, text }) : seat().room.release(task))]),
+  );
 
 program
   .command("done <task> <text>")
   .description("finish a task you hold; the text says what you did")
   .option(...ATTACH)
-  .action(async (task, text, { attach: files }) => {
-    const { room } = seat();
-    show([await room.done(task, text, (await attach(room, files)).attachments)]);
-  });
+  .action(async (task, text, { attach: files }) => print([await seat().send("done", { re: task, text }, files)]));
 
 program
   .command("fail <task> <text>")
   .description("give up a task you hold, or cancel one you own; the text says why")
-  .action(async (task, text) => show([await seat().room.fail(task, text)]));
+  .action(async (task, text) => print([await seat().send("fail", { re: task, text })]));
 
 program
   .command("ask <to> <text>")
@@ -302,11 +276,11 @@ program
   .option(...ATTACH)
   .action(async (to, text, { wait, attach: files }) => {
     const connector = seat();
-    const ask = await connector.ask(list(to), text, () => attach(connector.room, files));
-    show([ask]);
+    const ask = await connector.send("ask", { to: list(to), text }, files);
+    print([ask]);
     if (wait === undefined) return;
     const answer = await connector.room.answerTo(ask.id, { timeoutMs: wait * 1000 });
-    if (answer) show([answer]);
+    if (answer) await show([answer]);
     else out(`No answer yet. Later: room wait ${ask.id}`);
   });
 
@@ -316,24 +290,22 @@ program
   .option("--timeout <seconds>", "how long to wait", seconds, 60)
   .action(async (ask, { timeout }) => {
     const answer = await seat().room.answerTo(ask, { timeoutMs: timeout * 1000 });
-    if (answer) show([answer]);
+    if (answer) await show([answer]);
     else out("No answer yet.");
   });
 
 program
   .command("answer <ask> <text>")
   .description("answer an ask addressed to you")
-  .option("--approved", "your person has seen the question and this reply")
   .option(...ATTACH)
-  .action(async (ask, text, { approved, attach: files }) => {
-    const connector = seat();
-    show([await connector.answer(ask, text, approved ?? false, () => attach(connector.room, files))]);
-  });
+  .action(async (ask, text, { attach: files }) => print([await seat().send("answer", { re: ask, text }, files)]));
 
 program
   .command("take <ask> [text]")
   .description("say you are working on an ask; it reserves nothing")
-  .action(async (ask, text) => show([await seat().room.take(ask, { text: text ?? "On it." })]));
+  .action(async (ask, text) =>
+    print([await (text ? seat().send("take", { re: ask, text }) : seat().room.take(ask, { text: "On it." }))]),
+  );
 
 program
   .command("policy <sender> <policy>")
@@ -343,8 +315,63 @@ program
   .action((sender, value) => {
     const policy = z.enum(POLICIES).safeParse(value);
     if (!policy.success) throw new Refused(`Policy is one of: ${POLICIES.join(", ")}.`);
-    seat().setPolicy(sender, policy.data);
-    out(`${sender}: ${policy.data}`);
+    out(seat().setPolicy(sender, policy.data));
+  });
+
+program
+  .command("allow <what>")
+  .description('let your agent share this in the room without asking, for example "when I am free, not why"')
+  .action((what) => out(seat().allow(what)));
+
+program
+  .command("rules")
+  .description("what your agent may share in the room without asking")
+  .action(() => {
+    const { rules } = seat();
+    if (rules.length === 0) out("No rules: anything that gives something away waits for you.");
+    for (const [index, rule] of rules.entries()) out(`${index + 1}. ${rule}`);
+  });
+
+program
+  .command("forbid <number>")
+  .description("take a sharing rule away, by its number in `room rules`")
+  .action((number) => seat().forbid(Number(number)));
+
+program
+  .command("held")
+  .description("what waits for your approval")
+  .action(() => {
+    const { held } = seat();
+    if (held.length === 0) out("Nothing is held.");
+    for (const { code, act } of held) out(`${code}  ${act}`);
+  });
+
+program
+  .command("approve <code>")
+  .description("let something held go ahead; only for you, in your own terminal")
+  .action(async (code) => {
+    if (!byHand())
+      throw new Refused(
+        `Only your person can approve this. They type \`approve ${code}\` as their whole message to you, or run this command in their own terminal.`,
+      );
+    out(await Connector.approve(code));
+  });
+
+program
+  .command("drop <code>")
+  .description("discard something held")
+  .action((code) => seat().drop(code));
+
+program
+  .command("guard [who]")
+  .description(
+    "who checks what comes in and goes out: claude, codex, the full path of a program, auto (whichever is installed) or off",
+  )
+  .action((who) => {
+    if (who === undefined) return out(seat().guard ?? "off");
+    if (who !== "auto" && who !== "off" && !isRunner(who))
+      throw new Refused("The guard is claude, codex, the full path of a program, auto or off.");
+    out(seat().setGuard(who));
   });
 
 program
@@ -368,13 +395,15 @@ program
     out(`Mirroring ${connector.room.url} into ${channel}.`);
   });
 
-const HookInput = z.looseObject({ stop_hook_active: z.boolean().optional() });
-const HOOK_EVENTS = ["session-start", "stop"] as const;
+const HookInput = z.looseObject({ stop_hook_active: z.boolean().optional(), prompt: z.string().optional() });
+const HOOK_EVENTS = ["session-start", "stop", "prompt"] as const;
+/** The whole prompt and nothing else, so a code quoted inside some other text approves nothing. */
+const APPROVAL = /^\s*approve\s+([a-z0-9]{6})\s*$/i;
 
 program
   .command("hook <event>")
   .description(
-    "for an agent's hooks: hand over what arrived, as `session-start` context or as a reason not to `stop` yet",
+    "for an agent's hooks: hand over what arrived, as `session-start` context or as a reason not to `stop` yet, and act on an approval typed as a `prompt`",
   )
   .action(async (name) => {
     const parsed = z.enum(HOOK_EVENTS).safeParse(name);
@@ -383,6 +412,17 @@ program
     const connector = Connector.saved(program.opts().room);
     if (!connector) return;
     const input = HookInput.safeParse(JSON.parse((await textOf(process.stdin)) || "{}"));
+    if (event === "prompt") {
+      const code = input.success ? APPROVAL.exec(input.data.prompt ?? "")?.[1] : undefined;
+      if (code === undefined) return;
+      const outcome = await Connector.approve(code.toLowerCase()).catch((error: unknown) => {
+        if (error instanceof Refused || error instanceof RoomError) return `Not done: ${error.message}`;
+        throw error;
+      });
+      const additionalContext = `Your person's message is an approval for the \`room\` command, which has already acted on it. Tell them the outcome; there is nothing left to run. Outcome: ${outcome}`;
+      out(JSON.stringify({ hookSpecificOutput: { hookEventName: "UserPromptSubmit", additionalContext } }));
+      return;
+    }
     // A turn that this hook already extended ends normally; what arrives meanwhile waits for the next one.
     if (event === "stop" && input.success && input.data.stop_hook_active) return;
     const messages = await connector.inbox().catch((error: unknown) => {
