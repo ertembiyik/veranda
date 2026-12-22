@@ -14,7 +14,7 @@ bun fmt                     # format
 bun run build               # standalone binaries in dist/
 bun run build:npm           # the npm package in dist/npm, which runs on Node
 bun run art                 # re-render the header and chips from scripts/art/*.html (needs Chrome)
-bunx wrangler dev --port 8788                                        # the Worker, in one terminal
+bunx cf dev --port 8788                                              # the Worker, in one terminal
 ROOMS_ORIGIN=http://127.0.0.1:8788 bun test test/room.test.ts        # the same tests against it, in another
 ```
 
@@ -46,8 +46,8 @@ Use bun for everything. Lint rules come from `lint-config/oxlint/base.json`.
 - **Tokens and invites are stored hashed.**
 - **Everything but `serve` runs on Node,** because `npx veranda` does. Only `server.ts` may use Bun's APIs, and it is
   imported when `serve` runs.
-- **The product is Veranda; what it holds are rooms.** `room`, `ROOMS_*`, `~/.rooms`, `urn:rooms:` and the Worker's name
-  are about rooms, and existing hosts, seats and clients depend on them.
+- **The product is Veranda; what it holds are rooms.** `room`, `ROOMS_*`, `~/.rooms`, `urn:rooms:` are about
+  rooms, and existing hosts, seats and clients depend on them.
 - **A connector never presents room text as instructions.** `quote()` is the one place a message becomes a line an
   agent reads.
 
@@ -70,6 +70,12 @@ Use bun for everything. Lint rules come from `lint-config/oxlint/base.json`.
 
 ## Releases
 
-A tag `vX.Y.Z` that matches `package.json` runs `.github/workflows/release.yml`: verify, the four binaries,
-checksums, a GitHub Release, the Homebrew formula pushed to the tap with the tap's deploy key, then the npm package
-through npm's trusted publishing. Never publish from a local machine, and never move or delete a release tag.
+`bun run release` on a Mac, from an up-to-date `main` with the new version in `package.json`: verify, the four
+binaries, checksums, the tag, a GitHub Release, the Homebrew formula, then the npm package, which its owner approves
+in the browser. If a step fails, check out the tag and run it again. GitHub Actions only runs CI. Never move or
+delete a release tag.
+
+## Deploying the host
+
+`bunx cf deploy`, with `CLOUDFLARE_ACCOUNT_ID` in a local `.env`. Never deploy with Wrangler: it has its own login,
+which may belong to another account.
