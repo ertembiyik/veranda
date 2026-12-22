@@ -13,11 +13,12 @@
     "room": "bun src/bin.ts",
     "verify": "bun fmt --check && bun check && bun run lint && bun test",
     "lint": "oxlint",
-    "dev:worker": "wrangler dev",
+    "dev:worker": "cf dev",
     "prepare": "husky",
     "build": "bun scripts/build.ts",
     "build:npm": "bun scripts/npm.ts",
-    "art": "bun scripts/art.ts"
+    "art": "bun scripts/art.ts",
+    "release": "sh scripts/release.sh"
   },
   "dependencies": {
     "@chat-adapter/state-memory": "^4.45.0",
@@ -30,6 +31,7 @@
   },
   "devDependencies": {
     "@types/bun": "^1.4.5",
+    "cf": "^1.1.0",
     "husky": "^9.1.7",
     "lint-config": "github:ertembiyik/lint-config#v0.1.2",
     "oxlint": "^1.97.0",
