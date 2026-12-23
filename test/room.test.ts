@@ -524,6 +524,8 @@ test("an invite request the room cannot read never makes an invite that may writ
   const invite = async (body?: string): Promise<number> =>
     (await call(admin, "/invites", { method: "POST", ...(body === undefined ? {} : { body }) })).status;
   expect(await invite()).toBe(201);
+  const mine = await call(admin, "/invites", { method: "POST", body: '{"mine":true}' });
+  expect(await mine.json()).toMatchObject({ mine: true, access: "admin" });
   for (const body of ['{"access":"raed"}', '{"access":null}', '{"access":"read"', '{"mine":true,"access":"read"}'])
     expect(await invite(body)).toBe(422);
 });

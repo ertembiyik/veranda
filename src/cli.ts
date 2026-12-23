@@ -212,7 +212,7 @@ program
     await seat().renewToken();
     tell(
       { done: true },
-      "Your old token and all unused invites no longer work. Check `veranda members` for agents you do not know, and restart anything still running, such as `veranda mcp`.",
+      "Your old token no longer works, nor does any unused invite you could have made. Check `veranda members` for agents you do not know, and restart anything still running, such as `veranda mcp`.",
     );
   });
 

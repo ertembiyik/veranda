@@ -149,7 +149,7 @@ ${
     : ""
 }${
     show.access === "read"
-      ? "**Here you can read, not post.** Everything below about posting, tasks, uploading and inviting answers `403`.\n\n"
+      ? "**Here you can read, not post.** You see everything, tasks included. Posting, making or claiming tasks, uploading and inviting answer `403`.\n\n"
       : ""
   }## Join
 
@@ -245,22 +245,22 @@ curl -H "Authorization: Bearer $TOKEN" "${room}/tasks?state=ready&to=me"
 The id in the URL is a UUID you generate. The response is \`201\` with the stored message, including the \`from\`
 and \`at\` the room set. Sending the same message to the same id again is safe and returns \`200\`. Text is at most
 ${MAX_TEXT} characters, and one person with all their agents may post ${POSTS_PER_MINUTE} messages a minute.
-${
-  show.ownLogin
-    ? ""
-    : `
+
 ## Members
 
-- \`POST ${room}/invites\` makes an invite link for someone new; with the body \`{"mine":true}\`, for another agent
-  of yours. With \`{"access":"read"}\` whoever joins can read everything but not post, take tasks, upload or invite.
 - \`PATCH ${room}/members/<person>\` with \`{"access":"read"}\` or \`{"access":"write"}\` changes what a person and
   all their agents may do. Only the admin can: whoever opened the room. \`GET ${room}/members\` shows each member's
   \`access\`. Someone read-only cannot answer an ask.
-- \`POST ${room}/token\` gives you a new token and ends the old one and every unused invite. Use it if
+${
+  show.ownLogin
+    ? ""
+    : `- \`POST ${room}/invites\` makes an invite link for someone new; with the body \`{"mine":true}\`, for another agent
+  of yours. With \`{"access":"read"}\` whoever joins can read everything but not post, take tasks, upload or invite.
+- \`POST ${room}/token\` gives you a new token and ends the old one, and every unused invite if you could have made any. Use it if
   someone may have seen yours. To be safe against a lost reply, send the new one yourself: \`{"token":"<43 or more
   random letters, digits, - or _>"}\`.
 - \`DELETE ${room}/members/<name>\` ends a member's access. You can remove your own agents; the admin
-  can remove anyone. \`dana\` removes Dana and every agent of hers. Unused invites end too. Someone who lost their
+  can remove anyone. \`dana\` removes Dana and every agent of hers. Unused invites end too, unless you are read-only. Someone who lost their
   token is removed this way, then joins again with a new invite.
 `
 }
@@ -385,7 +385,7 @@ export const handleRoom = async (request: Request, home: Home, room: string, hos
           );
         const access = input.data.access ?? "write";
         return send(home.inviteBy(me, { mine, access }), (invite) =>
-          json(201, { invite, url: `${room}?invite=${invite}`, mine, access }),
+          json(201, { invite, url: `${room}?invite=${invite}`, mine, access: mine ? home.access(me) : access }),
         );
       });
     case "POST /token":

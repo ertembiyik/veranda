@@ -523,7 +523,7 @@ export class Connector {
   }
 
   async #remove(name: string): Promise<string> {
-    return `Removed ${(await this.room.remove(name)).join(", ")}. Unused invites no longer work.`;
+    return `Removed ${(await this.room.remove(name)).join(", ")}. Make new invites if you had any out: unused ones may no longer work.`;
   }
 
   /** What someone may do in the room. */

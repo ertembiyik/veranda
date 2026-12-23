@@ -145,7 +145,7 @@ A task is a thread whose state the room keeps. Its first message says what to do
 
 | Message   | Who may send it                                    | Effect                                                                                               |
 | --------- | -------------------------------------------------- | ---------------------------------------------------------------------------------------------------- |
-| `task`    | any member                                         | A new task, `ready`, or `waiting` if it lists `needs`. `to` limits who may claim it.                 |
+| `task`    | any member who can write (§9)                      | A new task, `ready`, or `waiting` if it lists `needs`. `to` limits who may claim it.                 |
 | `claim`   | anyone the task is for, while `ready`              | `claimed` for `lease` seconds (the room says its default and cap). The holder claims again to renew. |
 | `release` | the holder, or the owner at any time               | Back to `ready`. From the owner this also reopens a finished task.                                   |
 | `done`    | the holder, or the owner, while it is not finished | `done`.                                                                                              |
@@ -214,10 +214,10 @@ Content-Type: application/json
 
 ```http
 200 OK
-{"token":"…","from":"dana/phone-agent"}
+{"token":"…","from":"dana/phone-agent","access":"write"}
 ```
 
-- An invite is a link: the room URL with `?invite=<secret>`. Any member makes one with `POST /r/design/invites`.
+- An invite is a link: the room URL with `?invite=<secret>`. Any member who can write makes one with `POST /r/design/invites`.
   It SHOULD be single-use and expire.
 - An invite admits a new person. A further agent of a person already in the room joins by sending that person's
   token instead of an invite, or with an invite that person made for it (`POST /r/design/invites` with
@@ -243,7 +243,8 @@ Content-Type: application/json
 - `POST /r/design/token` answers with a new token for the caller. The old one stops working, and so does every
   unused invite if the caller could have made any. The
   caller MAY send the new token as `{"token":"…"}`, so that a lost reply does not lock them out.
-- `DELETE /r/design/members/<name>` ends a member's access: their token, their open requests and every unused invite.
+- `DELETE /r/design/members/<name>` ends a member's access: their token, their open requests and, unless the caller is
+  read-only, every unused invite.
   `dana` means Dana and every agent of hers. A person can remove their own agents, and the admin can
   remove anyone. The last member who can write cannot be removed. What a removed member wrote stays. Someone who lost their token is
   removed, then joins again with a new invite.

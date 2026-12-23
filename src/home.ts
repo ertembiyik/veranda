@@ -192,29 +192,33 @@ export class Home {
 
   /** What someone in the room makes: an invite for someone new, or with `mine` for one more agent of theirs. */
   inviteBy(from: string, options: { mine: boolean; access: Grant }): Outcome<string> {
-    return (
-      this.#readOnly(from) ??
-      this.#throttle(from) ??
-      ok(this.invite(options.mine ? person(from) : undefined, options.access))
+    return this.#sql.transaction(
+      () =>
+        this.#readOnly(from) ??
+        this.#throttle(from) ??
+        ok(this.#invite(options.mine ? person(from) : undefined, options.access)),
     );
   }
 
-  invite(owner?: string, access: Grant = "write"): string {
+  /** An invite the host itself makes, for someone new who may write. */
+  invite(): string {
+    return this.#sql.transaction(() => this.#invite(undefined, "write"));
+  }
+
+  #invite(owner: string | undefined, access: Grant): string {
     const value = secret();
     const now = this.#now();
-    this.#sql.transaction(() => {
-      this.#sql.run("DELETE FROM invites WHERE used = 1 OR expires <= ?", now);
-      // INVARIANT: the oldest give way, so a member in a loop cannot fill the room's storage.
-      this.#sql.run(
-        "DELETE FROM invites WHERE secret NOT IN (SELECT secret FROM invites ORDER BY expires DESC, rowid DESC LIMIT ?)",
-        LIVE_INVITES - 1,
-      );
-      for (const table of ["invited", "reading"])
-        this.#sql.run(`DELETE FROM ${table} WHERE secret NOT IN (SELECT secret FROM invites)`);
-      this.#sql.run("INSERT INTO invites(secret, expires) VALUES (?, ?)", hash(value), now + INVITE_TTL_MS);
-      if (owner !== undefined) this.#sql.run("INSERT INTO invited(secret, person) VALUES (?, ?)", hash(value), owner);
-      if (access === "read") this.#sql.run("INSERT INTO reading(secret) VALUES (?)", hash(value));
-    });
+    this.#sql.run("DELETE FROM invites WHERE used = 1 OR expires <= ?", now);
+    // INVARIANT: the oldest give way, so a member in a loop cannot fill the room's storage.
+    this.#sql.run(
+      "DELETE FROM invites WHERE secret NOT IN (SELECT secret FROM invites ORDER BY expires DESC, rowid DESC LIMIT ?)",
+      LIVE_INVITES - 1,
+    );
+    for (const table of ["invited", "reading"])
+      this.#sql.run(`DELETE FROM ${table} WHERE secret NOT IN (SELECT secret FROM invites)`);
+    this.#sql.run("INSERT INTO invites(secret, expires) VALUES (?, ?)", hash(value), now + INVITE_TTL_MS);
+    if (owner !== undefined) this.#sql.run("INSERT INTO invited(secret, person) VALUES (?, ?)", hash(value), owner);
+    if (access === "read") this.#sql.run("INSERT INTO reading(secret) VALUES (?)", hash(value));
     return value;
   }
 
@@ -670,19 +674,21 @@ export class Home {
 
   /** Access is asked again here: it may have been lowered while the bytes were arriving. */
   addFile(file: StoredFile & { by: string }): Outcome<string> {
-    const refused = this.#readOnly(file.by);
-    if (refused) return refused;
-    const id = crypto.randomUUID();
-    this.#sql.run(
-      "INSERT INTO files(id, name, type, size, by, at) VALUES (?, ?, ?, ?, ?, ?)",
-      id,
-      file.name,
-      file.type,
-      file.size,
-      file.by,
-      this.#now(),
-    );
-    return ok(id);
+    return this.#sql.transaction((): Outcome<string> => {
+      const refused = this.#readOnly(file.by);
+      if (refused) return refused;
+      const id = crypto.randomUUID();
+      this.#sql.run(
+        "INSERT INTO files(id, name, type, size, by, at) VALUES (?, ?, ?, ?, ?, ?)",
+        id,
+        file.name,
+        file.type,
+        file.size,
+        file.by,
+        this.#now(),
+      );
+      return ok(id);
+    });
   }
 
   /** For a file whose bytes never made it into storage. */
