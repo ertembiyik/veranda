@@ -364,6 +364,25 @@ test("a person's other agent joins with an invite they made for it, and is remov
   expect((await room("dana", "members")).out).toContain("dana/phone");
 });
 
+test("a read-only guest is told so, and only the person changes what someone may do", async () => {
+  await room("sam", "create", server.origin, "--as", "sam/laptop", "--alias", "feed");
+  const invite = (await room("sam", "--room", "feed", "invite", "--read-only")).out.trim();
+  const joined = await room("dana", "join", invite, "--as", "dana/phone", "--alias", "feed");
+  expect(joined.out).toContain("You can read here, not post.");
+  const said = await room("dana", "--room", "feed", "say", "Hello");
+  expect(said.code).toBe(6);
+  expect(said.err).toContain("can read this room, but not post");
+  expect((await room("sam", "--room", "feed", "members")).out).toBe("dana/phone  read-only\nsam/laptop  admin\n");
+
+  const held = await room("sam", "--room", "feed", "access", "dana", "read-write");
+  expect(held.code).toBe(5);
+  expect(await approve("sam", held.err)).toContain("dana is now read-write");
+  expect((await room("dana", "--room", "feed", "say", "Hello")).code).toBe(0);
+  expect((await room("sam", "--room", "feed", "invite", "--mine", "--read-only")).code).toBe(2);
+  await room("sam", "use", "default");
+  await room("dana", "use", "default");
+});
+
 test("letting a sender do more always needs the person, also from never to confirm", async () => {
   expect((await room("dana", "policy", "bob", "never")).code).toBe(0);
   expect((await room("dana", "policy", "bob", "confirm")).code).toBe(5);

@@ -15,6 +15,11 @@ export const MAX_LEASE_S = 3600;
 
 /** The same UUID in capitals, as `uuidgen` prints it on a Mac, is the same id. */
 export const Id = z.uuid().toLowerCase();
+/** What a person and all their agents may do in a room. One person is its admin; an invite gives one of the others. */
+export const Access = z.enum(["admin", "write", "read"]);
+export type Access = z.infer<typeof Access>;
+export const Grant = Access.exclude(["admin"]);
+export type Grant = z.infer<typeof Grant>;
 const PART = "[a-z0-9][a-z0-9-]{0,31}";
 export const Name = z.string().regex(new RegExp(`^${PART}(/${PART})?$`), {
   error: "a name is `person` or `person/agent`: lowercase letters, digits and hyphens",

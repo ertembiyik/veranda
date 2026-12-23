@@ -51,7 +51,11 @@ test("an invite works once, and a person's second agent joins with that person's
     body: JSON.stringify({ name: "dana/laptop" }),
   });
   expect(second.status).toBe(200);
-  expect(await ertem.members()).toEqual(["dana/laptop", "dana/phone", "ertem/laptop"]);
+  expect(await ertem.members()).toEqual([
+    { name: "dana/laptop", access: "write" },
+    { name: "dana/phone", access: "write" },
+    { name: "ertem/laptop", access: "admin" },
+  ]);
 });
 
 test("reading needs a token", async () => {
@@ -370,7 +374,7 @@ test("a new token ends the old one", async () => {
   await old.setToken(token);
   expect(await refusal(old.members())).toBe(401);
   expect(await refusal(Room.join(unused, "rosa/thief"))).toBe(403);
-  expect(await new Room(joined.room, token).members()).toContain("rosa/phone");
+  expect(await new Room(joined.room, token).members()).toContainEqual({ name: "rosa/phone", access: "write" });
 });
 
 test("the longest text arrives however it is escaped, and a longer body is refused before anyone signs in", async () => {
@@ -430,5 +434,130 @@ test("a request that was still arriving when its member was removed does nothing
   await ertem.remove("mallory");
   for (const { finish } of requests) finish();
   expect(await Promise.all(requests.map(({ status }) => status))).toEqual([401, 401, 401]);
-  expect(await ertem.members()).not.toContain("mallory/back");
+  expect((await ertem.members()).map(({ name }) => name)).not.toContain("mallory/back");
+});
+
+/** A room of its own: its admin, and someone who joined it with a read-only invite. */
+const withReader = async (): Promise<{ admin: Room; reader: Room; writer: Room }> => {
+  const created = await Room.create(remote ?? server?.origin ?? "", "admin/laptop");
+  const admin = new Room(created.room, created.token);
+  const [read, write] = [await admin.invite({ access: "read" }), await admin.invite()];
+  const reader = await Room.join(read, "reader/phone");
+  expect(reader.access).toBe("read");
+  const writer = await Room.join(write, "writer/phone");
+  expect(writer.access).toBe("write");
+  return { admin, reader: new Room(reader.room, reader.token), writer: new Room(writer.room, writer.token) };
+};
+
+test("someone read-only reads everything and adds nothing, whichever way they try", async () => {
+  const { admin, reader } = await withReader();
+  const ask = await admin.ask({ to: ["reader"], text: "Can you answer?" });
+  const task = await admin.task({ text: "Anyone may take this" });
+  expect((await reader.read("?to=me")).messages.map(({ id }) => id)).toEqual([ask.id, task.id]);
+  expect((await reader.tasks()).tasks).toHaveLength(1);
+
+  const tries = [
+    reader.say({ text: "Hello" }),
+    reader.answer(ask.id, { text: "Yes" }),
+    reader.claim(task.id),
+    reader.label(task.id, { state: "mine" }),
+    reader.upload(new Uint8Array([1]), { name: "a.txt" }),
+    reader.invite(),
+    reader.invite({ mine: true }),
+    reader.invite({ access: "read" }),
+    reader.setAccess("reader", "write"),
+    reader.remove("admin"),
+  ];
+  expect(await Promise.all(tries.map(refusal))).toEqual(tries.map(() => 403));
+  expect((await admin.read()).messages).toHaveLength(2);
+});
+
+test("access belongs to the person: a reader's next agent reads only, and a new token changes nothing", async () => {
+  const { admin, reader } = await withReader();
+  const pending = await admin.invite();
+  const token = "r".repeat(43);
+  await reader.setToken(token);
+  const again = await call(new Room(reader.url, token), "/join", { method: "POST", body: '{"name":"reader/laptop"}' });
+  expect(await again.json()).toMatchObject({ from: "reader/laptop", access: "read" });
+  // INVARIANT: a reader makes no invites, so theirs is no reason to end the admin's.
+  expect((await Room.join(pending, "late/phone")).access).toBe("write");
+});
+
+test("only the admin changes access, for a whole person, and it holds from the next request on", async () => {
+  const { admin, reader, writer } = await withReader();
+  expect(await refusal(writer.setAccess("reader", "write"))).toBe(403);
+  expect(await refusal(admin.setAccess("reader/phone", "write"))).toBe(422);
+  expect(await refusal(admin.setAccess("nobody", "read"))).toBe(404);
+  expect(await refusal(admin.setAccess("admin", "read"))).toBe(409);
+  expect((await call(admin, "/members/reader", { method: "PATCH", body: '{"access":"admin"}' })).status).toBe(422);
+
+  await admin.setAccess("reader", "write");
+  expect((await reader.say({ text: "Now I may" })).from).toBe("reader/phone");
+
+  const id = crypto.randomUUID();
+  await writer.say({ id, text: "Before" });
+  const theirs = await writer.invite();
+  await admin.setAccess("writer", "read");
+  expect(await refusal(writer.say({ text: "After" }))).toBe(403);
+  expect((await writer.say({ id, text: "Before" })).id).toBe(id);
+  // SAFETY: the invite made while they could write would otherwise let them back in under another name.
+  expect(await refusal(Room.join(theirs, "sock/puppet"))).toBe(403);
+});
+
+test("the room never passes to someone read-only", async () => {
+  const { admin, reader, writer } = await withReader();
+  await writer.remove("writer");
+  expect(await refusal(admin.remove("admin"))).toBe(409);
+  const heir = await Room.join(await admin.invite(), "heir/phone");
+  await admin.remove("admin");
+  expect(await reader.members()).toEqual([
+    { name: "heir/phone", access: "admin" },
+    { name: "reader/phone", access: "read" },
+  ]);
+  await new Room(heir.room, heir.token).remove("reader");
+  const back = await Room.join(await new Room(heir.room, heir.token).invite(), "reader/phone");
+  expect(back.access).toBe("write");
+});
+
+test("an invite request the room cannot read never makes an invite that may write", async () => {
+  const { admin } = await withReader();
+  const invite = async (body?: string): Promise<number> =>
+    (await call(admin, "/invites", { method: "POST", ...(body === undefined ? {} : { body }) })).status;
+  expect(await invite()).toBe(201);
+  const mine = await call(admin, "/invites", { method: "POST", body: '{"mine":true}' });
+  expect(await mine.json()).toMatchObject({ mine: true, access: "admin" });
+  for (const body of ['{"access":"raed"}', '{"access":null}', '{"access":"read"', '{"mine":true,"access":"read"}'])
+    expect(await invite(body)).toBe(422);
+});
+
+test("the link says what its holder may do", async () => {
+  const { admin, reader } = await withReader();
+  const invited = await (await fetch(await admin.invite({ access: "read" }))).text();
+  expect(invited).toContain("you can read, not post");
+  const signedIn = await (await call(reader, "", { method: "GET" })).text();
+  expect(signedIn).toContain("you can read, not post");
+  expect(signedIn).toContain("admin/laptop (admin), reader/phone (read-only), writer/phone");
+  expect(await (await call(admin, "", { method: "GET" })).text()).not.toContain("you can read, not post");
+});
+
+test("an upload that was still arriving when its sender became read-only is not kept", async () => {
+  const { admin, writer } = await withReader();
+  const lowered = Promise.withResolvers<void>();
+  const body = new ReadableStream<Uint8Array>({
+    async start(controller) {
+      controller.enqueue(new Uint8Array([1]));
+      await lowered.promise;
+      controller.enqueue(new Uint8Array([2]));
+      controller.close();
+    },
+  });
+  const sent = fetch(`${writer.url}/files?name=late.bin`, {
+    method: "POST",
+    headers: { authorization: `Bearer ${writer.token}` },
+    body,
+  });
+  await Bun.sleep(300);
+  await admin.setAccess("writer", "read");
+  lowered.resolve();
+  expect((await sent).status).toBe(403);
 });

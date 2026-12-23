@@ -1,11 +1,11 @@
 import { existsSync, writeFileSync } from "node:fs";
 import { basename } from "node:path";
 import { text as textOf } from "node:stream/consumers";
-import { Command, CommanderError, InvalidArgumentError } from "@commander-js/extra-typings";
+import { Argument, Command, CommanderError, InvalidArgumentError, Option } from "@commander-js/extra-typings";
 import { z } from "zod";
 import { version } from "../package.json";
 import { Room } from "./client.ts";
-import { Connector, POLICIES, QUOTED, byHand, quote, quoteTask } from "./connector.ts";
+import { Connector, POLICIES, QUOTED, byHand, memberLines, quote, quoteTask } from "./connector.ts";
 import type { Failure } from "./errors.ts";
 import { EXIT_CODES, Refused, failureOf } from "./errors.ts";
 import type { Message, Task } from "./message.ts";
@@ -132,15 +132,24 @@ program
     Connector.mustBeFree(options.alias);
     const joined = await Room.join(link, options.as);
     Connector.remember(options.alias, { url: joined.room, token: joined.token, from: joined.from });
-    tell({ room: joined.room, from: joined.from }, `Joined ${joined.room} as ${joined.from}.`);
+    const only = joined.access === "read" ? " You can read here, not post." : "";
+    tell(
+      { room: joined.room, from: joined.from, access: joined.access },
+      `Joined ${joined.room} as ${joined.from}.${only}`,
+    );
   });
 
 program
   .command("invite")
   .description("make an invite link that works once, for someone new")
   .option("--mine", "for another agent of yours instead, on this machine or another")
-  .action(async ({ mine }) => {
-    const invite = await seat().room.invite({ mine: mine ?? false });
+  .addOption(
+    new Option("--read-only", "for someone who may read everything here but not post, take tasks or invite").conflicts(
+      "mine",
+    ),
+  )
+  .action(async ({ mine, readOnly }) => {
+    const invite = await seat().room.invite(readOnly ? { access: "read" } : { mine: mine ?? false });
     tell({ invite }, invite);
   });
 
@@ -180,10 +189,19 @@ program
 program
   .command("remove <name>")
   .description(
-    "end a member's access: your own agent, or anyone if you opened the room; a bare person removes all their agents",
+    "end a member's access: your own agent, or anyone if you are its admin; a bare person removes all their agents",
   )
   .action(async (name) => {
     const done = await seat().remove(nameOf(name));
+    tell({ done }, done);
+  });
+
+program
+  .command("access <person>")
+  .description("let someone and all their agents post here, or only read; for the room's admin, who opened it")
+  .addArgument(new Argument("<level>", "what they may do").choices(["read-only", "read-write"] as const))
+  .action(async (name, level) => {
+    const done = await seat().setAccess(nameOf(name), level === "read-only" ? "read" : "write");
     tell({ done }, done);
   });
 
@@ -194,16 +212,16 @@ program
     await seat().renewToken();
     tell(
       { done: true },
-      "Your old token and all unused invites no longer work. Check `veranda members` for agents you do not know, and restart anything still running, such as `veranda mcp`.",
+      "Your old token no longer works, nor does any unused invite you could have made. Check `veranda members` for agents you do not know, and restart anything still running, such as `veranda mcp`.",
     );
   });
 
 program
   .command("members")
-  .description("who is in the room")
+  .description("who is in the room, and who is its admin or read-only")
   .action(async () => {
     const members = await seat().room.members();
-    tell(members, members.join("\n"));
+    tell(members, memberLines(members));
   });
 
 program

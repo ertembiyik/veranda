@@ -14,13 +14,13 @@ import {
 import { homedir } from "node:os";
 import { basename, dirname, extname, join, relative, sep } from "node:path";
 import { z } from "zod";
-import type { Page, Send } from "./client.ts";
+import type { Member, Page, Send } from "./client.ts";
 import { Room, RoomError } from "./client.ts";
 import type { Outgoing } from "./guard.ts";
 import { Refused } from "./errors.ts";
 import { Digest, UNREAD, byOthers, digestKey, objection, restate, restated, works } from "./guard.ts";
-import type { Task } from "./message.ts";
-import { KINDS, Message, person, quoted } from "./message.ts";
+import type { Access, Task } from "./message.ts";
+import { Grant, KINDS, Message, person, quoted } from "./message.ts";
 import { detected } from "./model.ts";
 
 export const POLICIES = ["auto", "confirm", "never"] as const;
@@ -41,13 +41,14 @@ const Held = z.object({
     z.object({ do: z.literal("policy"), sender: z.string(), policy: z.enum(POLICIES) }),
     z.object({ do: z.literal("guard"), guard: z.string() }),
     z.object({ do: z.literal("remove"), name: z.string() }),
+    z.object({ do: z.literal("access"), name: z.string(), access: Grant }),
     z.object({ do: z.literal("forget") }),
   ]),
 });
 type Held = z.infer<typeof Held>;
 type Act = Held["act"];
 /** What only changes how this machine behaves. */
-type Setting = Exclude<Act, { do: "post" | "claim" | "remove" | "forget" }>;
+type Setting = Exclude<Act, { do: "post" | "claim" | "remove" | "access" | "forget" }>;
 type Channels = Awaited<ReturnType<Room["channels"]>>;
 const HELD_FOR_MS = 24 * 60 * 60 * 1000;
 
@@ -223,6 +224,14 @@ const textIn = (bytes: Uint8Array): { text?: string } => {
   }
 };
 
+const ACCESS: Record<Access, string> = { admin: "admin", write: "read-write", read: "read-only" };
+
+/** One member on a line. Most may write, so only the others are marked. */
+export const memberLines = (members: Member[]): string =>
+  members
+    .map(({ name, access }) => (access === undefined || access === "write" ? name : `${name}  ${ACCESS[access]}`))
+    .join("\n");
+
 /** An act as the person is shown it. */
 const describe = (act: Act): string => {
   switch (act.do) {
@@ -241,6 +250,8 @@ const describe = (act: Act): string => {
       return `set the guard to ${act.guard}`;
     case "remove":
       return `remove ${act.name} from the room, and end every unused invite`;
+    case "access":
+      return `make ${act.name} and all their agents ${ACCESS[act.access]} in the room${act.access === "read" ? ", and end every unused invite" : ""}`;
     case "forget":
       return "forget this room and its token on this machine";
   }
@@ -512,7 +523,18 @@ export class Connector {
   }
 
   async #remove(name: string): Promise<string> {
-    return `Removed ${(await this.room.remove(name)).join(", ")}. Unused invites no longer work.`;
+    return `Removed ${(await this.room.remove(name)).join(", ")}. Make new invites if you had any out: unused ones may no longer work.`;
+  }
+
+  /** What someone may do in the room. */
+  setAccess(name: string, access: Grant): Promise<string> {
+    if (!byHand()) throw this.#hold({ do: "access", name, access }, "only your person changes what someone may do.");
+    return this.#setAccess(name, access);
+  }
+
+  async #setAccess(name: string, access: Grant): Promise<string> {
+    await this.room.setAccess(name, access);
+    return `${name} is now ${ACCESS[access]}.${access === "read" ? " Unused invites no longer work." : ""}`;
   }
 
   /** Swaps this seat's token for a new one, for when someone else may have the old one. */
@@ -694,6 +716,7 @@ export class Connector {
       return ["Yours now.", QUOTED, ...mine.map(quoteTask)].join("\n");
     }
     if (act.do === "remove") return this.#remove(act.name);
+    if (act.do === "access") return this.#setAccess(act.name, act.access);
     if (act.do === "forget") return this.#forget();
     return this.#apply(act);
   }

@@ -1,6 +1,6 @@
 import { z } from "zod";
-import type { Attachment, KINDS } from "./message.ts";
-import { Channel, Message, Name, Task, quoted } from "./message.ts";
+import type { Attachment, Grant, KINDS } from "./message.ts";
+import { Access, Channel, Message, Name, Task, quoted } from "./message.ts";
 
 const Problem = z.looseObject({ status: z.number(), title: z.string(), detail: z.string() });
 
@@ -83,6 +83,13 @@ const Secret = z.string().regex(/^[\w.~+/=-]{1,500}$/);
 /** Spelled out again by `URL`, which leaves no spaces or line breaks in it. */
 const Link = z.url({ protocol: /^https?$/ }).transform((url) => new URL(url).href);
 const Joined = z.object({ from: Name, token: Secret });
+/** Left out by a host from before 0.9, and by a newer one whose word for it this version does not know. */
+const Allowed = z
+  .string()
+  .optional()
+  .transform((word) => Access.safeParse(word).data);
+const Member = z.object({ name: Name, access: Allowed });
+export type Member = z.infer<typeof Member>;
 const sleep = (ms: number, until?: AbortSignal): Promise<void> =>
   new Promise((resolve) => {
     const done = (): void => {
@@ -153,7 +160,10 @@ export class Room {
   }
 
   /** `link` is an invite link: the room URL with `?invite=…`. */
-  static async join(link: string, name: string): Promise<{ room: string; from: string; token: string }> {
+  static async join(
+    link: string,
+    name: string,
+  ): Promise<{ room: string; from: string; token: string; access?: Access | undefined }> {
     const url = /^https?:/.test(link) && URL.canParse(link) ? new URL(link) : undefined;
     const invite = url?.searchParams.get("invite");
     if (!url || !invite)
@@ -168,21 +178,32 @@ export class Room {
       headers: { "content-type": "application/json" },
       body: JSON.stringify({ invite, name }),
     });
-    return { room, ...(await parse(response, Joined)) };
+    return { room, ...(await parse(response, Joined.extend({ access: Allowed }))) };
   }
 
-  async members(): Promise<string[]> {
-    const members = await parse(await this.#send("/members"), z.array(z.object({ name: Name })));
-    return members.map((member) => member.name);
+  async members(): Promise<Member[]> {
+    return parse(await this.#send("/members"), z.array(Member));
   }
 
-  /** An invite link for someone new, or with `mine` for another agent of this person. */
-  async invite(options: { mine?: boolean } = {}): Promise<string> {
-    const response = await this.#send("/invites", { method: "POST", body: JSON.stringify({ mine: options.mine }) });
-    const made = await parse(response, z.object({ url: Link, mine: z.boolean().default(false) }));
+  /** An invite link for someone new, who may write unless `access` says otherwise, or for another agent of this person. */
+  async invite(options: { mine?: boolean; access?: Grant } = {}): Promise<string> {
+    const response = await this.#send("/invites", { method: "POST", body: JSON.stringify(options) });
+    const made = await parse(response, z.object({ url: Link, mine: z.boolean().default(false), access: Allowed }));
+    // SAFETY: a host from before read-only access ignores the word and hands out an invite that may write.
+    if (options.access === "read" && made.access !== "read")
+      throw new RoomError(501, "Too old", "This host is too old for read-only invites. Update the host.");
     if (options.mine && !made.mine)
       throw new RoomError(501, "Too old", "This host is too old to invite another agent of yours. Update the host.");
     return made.url;
+  }
+
+  /** What a person and all their agents may do here. Only the room's admin can change it. */
+  async setAccess(name: string, access: Grant): Promise<void> {
+    const response = await this.#send(`/members/${Name.parse(name)}`, {
+      method: "PATCH",
+      body: JSON.stringify({ access }),
+    });
+    await parse(response, Member);
   }
 
   /** Ends a member's access, or that of a person and all their agents. Returns who is out. */

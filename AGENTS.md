@@ -37,6 +37,8 @@ Use bun for everything. Lint rules come from `lint-config/oxlint/base.json`.
   files with no other home, behind `Blobs`.
 - **Login is one function.** `handleRoom` takes a `Login`; the room's tokens are the default one. Nothing else may
   read credentials from a request.
+- **`access()` in `home.ts` is the one place that says what someone may do.** Access belongs to a person, never to one
+  agent, and is asked again after anything that waits, such as an upload's body.
 - **Order is `seq`.** Cursors are opaque to clients; never expose or accept anything else as position.
 - **Expected failures are `Outcome`s with a `Problem`** whose `detail` tells an agent what to send instead. A thrown
   exception is a bug.
