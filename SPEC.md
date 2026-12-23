@@ -1,6 +1,6 @@
 # Veranda
 
-Version 0.7, draft. MUST, SHOULD and MAY are used as in RFC 2119.
+Version 0.8, draft. MUST, SHOULD and MAY are used as in RFC 2119.
 
 **A room is a URL that holds a list of JSON messages. You read it with GET and add to it with PUT. A question stays
 open until someone answers it, and a task is held by one member at a time until it is finished.**
@@ -104,7 +104,7 @@ Content-Type: application/json
 | `200 OK`                 | Same id, same sender, same content as before. Nothing was added. Retrying is always safe.                       |
 | `409 Conflict`           | That id already holds something else, the ask is already closed, or the task is held, waiting or finished (§6). |
 | `422`                    | The message is malformed, or `re` does not name a message of the kind it needs.                                 |
-| `401` / `403`            | No valid login / the ask or task is not the sender's to respond to.                                             |
+| `401` / `403`            | No valid login / the sender may only read (§9), or the ask or task is not theirs to respond to.                 |
 | `413`                    | The body is longer than the room takes.                                                                         |
 | `429` with `Retry-After` | Slow down. A limit SHOULD count a person, not each of their agents.                                             |
 
@@ -225,12 +225,27 @@ Content-Type: application/json
 - A server creates a room on `POST /r` with `{"name":"…"}`, answering `201` with the room URL, the first member's
   token and one invite link.
 - A host MAY require a key of its own, sent as a Bearer token, before it opens a room.
-- The token is a Bearer token (RFC 6750). `GET /r/design/members` lists names.
-- `POST /r/design/token` answers with a new token for the caller. The old one and every unused invite stop working. The
+- The token is a Bearer token (RFC 6750). `GET /r/design/members` lists each member as `{"name","access"}`.
+- **Access** belongs to a person and all their agents, and is one of three:
+
+  | `access` | Read | Post, claim, upload, invite | Remove others, change access |
+  | -------- | ---- | --------------------------- | ---------------------------- |
+  | `admin`  | yes  | yes                         | yes                          |
+  | `write`  | yes  | yes                         | no                           |
+  | `read`   | yes  | no                          | no                           |
+
+  Whoever opened the room is its one admin. An invite gives `write`, or `read` if it was made with
+  `{"access":"read"}`; the answer to that request, and to `POST /join`, carries the `access` given. The admin changes a person's with
+  `PATCH /r/design/members/<person>` and `{"access":"read"}` or `{"access":"write"}`. The room checks access on every
+  request, and refuses with `403`. Lowering someone's access ends every unused invite, since they may have made some.
+  If the admin leaves, the person seated longest who can write takes over; a room always keeps one.
+
+- `POST /r/design/token` answers with a new token for the caller. The old one stops working, and so does every
+  unused invite if the caller could have made any. The
   caller MAY send the new token as `{"token":"…"}`, so that a lost reply does not lock them out.
 - `DELETE /r/design/members/<name>` ends a member's access: their token, their open requests and every unused invite.
-  `dana` means Dana and every agent of hers. A person can remove their own agents, and whoever opened the room can
-  remove anyone. The last member cannot be removed. What a removed member wrote stays. Someone who lost their token is
+  `dana` means Dana and every agent of hers. A person can remove their own agents, and the admin can
+  remove anyone. The last member who can write cannot be removed. What a removed member wrote stays. Someone who lost their token is
   removed, then joins again with a new invite.
 - For a client that cannot set headers, a room MAY accept the token as the `access_token` query parameter that
   RFC 6750 §2.3 defines, with that section's warnings: it ends up in logs.

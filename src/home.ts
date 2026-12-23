@@ -1,5 +1,6 @@
 import { createHash, randomBytes } from "node:crypto";
 import { z } from "zod";
+import type { Access, Grant } from "./message.ts";
 import {
   DERIVED,
   Draft,
@@ -45,6 +46,8 @@ const fail = (status: Problem["status"], type: string, title: string, detail: st
   ok: false,
   problem: { status, type: `urn:rooms:problem:${type}`, title, detail },
 });
+const noSuchMember = (): Outcome<never> =>
+  fail(404, "no-such-member", "No such member", "Nobody here has that name. GET /members lists them.");
 
 const ROWS = "SELECT seq, id, json FROM messages";
 // INVARIANT: `dana/phone` is reached by an entry naming her, naming Dana, or by a message for everyone (`*`).
@@ -164,6 +167,9 @@ export class Home {
       "CREATE TABLE IF NOT EXISTS invites(secret TEXT PRIMARY KEY, expires INTEGER NOT NULL, used INTEGER NOT NULL DEFAULT 0)",
     );
     sql.run("CREATE TABLE IF NOT EXISTS invited(secret TEXT PRIMARY KEY, person TEXT NOT NULL) WITHOUT ROWID");
+    // INVARIANT: whoever is not listed may write, so rooms stored before read-only access existed stay as they were.
+    sql.run("CREATE TABLE IF NOT EXISTS readers(person TEXT PRIMARY KEY) WITHOUT ROWID");
+    sql.run("CREATE TABLE IF NOT EXISTS reading(secret TEXT PRIMARY KEY) WITHOUT ROWID");
     sql.run("CREATE TABLE IF NOT EXISTS keeper(person TEXT NOT NULL)");
     this.#appointKeeper();
     sql.run("CREATE TABLE IF NOT EXISTS lowered(done INTEGER NOT NULL)");
@@ -184,8 +190,16 @@ export class Home {
     return ok({ from: parsed.data, token: this.#admit(parsed.data), invite: this.invite() });
   }
 
-  /** An invite for someone new, or with `owner` for one more agent of that person. */
-  invite(owner?: string): string {
+  /** What someone in the room makes: an invite for someone new, or with `mine` for one more agent of theirs. */
+  inviteBy(from: string, options: { mine: boolean; access: Grant }): Outcome<string> {
+    return (
+      this.#readOnly(from) ??
+      this.#throttle(from) ??
+      ok(this.invite(options.mine ? person(from) : undefined, options.access))
+    );
+  }
+
+  invite(owner?: string, access: Grant = "write"): string {
     const value = secret();
     const now = this.#now();
     this.#sql.transaction(() => {
@@ -195,9 +209,11 @@ export class Home {
         "DELETE FROM invites WHERE secret NOT IN (SELECT secret FROM invites ORDER BY expires DESC, rowid DESC LIMIT ?)",
         LIVE_INVITES - 1,
       );
-      this.#sql.run("DELETE FROM invited WHERE secret NOT IN (SELECT secret FROM invites)");
+      for (const table of ["invited", "reading"])
+        this.#sql.run(`DELETE FROM ${table} WHERE secret NOT IN (SELECT secret FROM invites)`);
       this.#sql.run("INSERT INTO invites(secret, expires) VALUES (?, ?)", hash(value), now + INVITE_TTL_MS);
       if (owner !== undefined) this.#sql.run("INSERT INTO invited(secret, person) VALUES (?, ?)", hash(value), owner);
+      if (access === "read") this.#sql.run("INSERT INTO reading(secret) VALUES (?)", hash(value));
     });
     return value;
   }
@@ -215,14 +231,62 @@ export class Home {
       if (holder !== undefined && holder !== name)
         return fail(422, "weak-token", "Weak token", "Make a new random token and try again.");
       this.#sql.run("UPDATE members SET token = ? WHERE name = ?", hash(token), name);
-      this.#endInvites();
+      this.#endInvites(name);
       return ok(token);
     });
   }
 
-  #endInvites(): void {
-    this.#sql.run("DELETE FROM invites");
-    this.#sql.run("DELETE FROM invited");
+  /** Ends every unused invite, unless `by` could not have made any. */
+  #endInvites(by: string): void {
+    if (this.access(by) === "read") return;
+    for (const table of ["invites", "invited", "reading"]) this.#sql.run(`DELETE FROM ${table}`);
+  }
+
+  /** The one place that says what someone may do here. It belongs to the person, so all their agents share it. */
+  access(name: string): Access {
+    const who = person(name);
+    if (who === this.#keeper()) return "admin";
+    return this.#sql.all("SELECT 1 FROM readers WHERE person = ?", who).length > 0 ? "read" : "write";
+  }
+
+  #keeper(): string | undefined {
+    const person = this.#sql.all("SELECT person FROM keeper")[0]?.person;
+    return typeof person === "string" ? person : undefined;
+  }
+
+  /** Why `from` may not add anything here, if they may not. */
+  #readOnly(from: string): Outcome<never> | undefined {
+    if (this.access(from) !== "read") return undefined;
+    return fail(
+      403,
+      "read-only",
+      "Read-only",
+      `\`${person(from)}\` can read this room, but not post, take tasks, upload or invite. \`${this.#keeper()}\`, its admin, can change that.`,
+    );
+  }
+
+  /** The admin decides what everyone else may do. Lowering it ends unused invites: that person may have made some. */
+  setAccess(by: string, target: string, access: Grant): Outcome<{ name: string; access: Access }> {
+    return this.#sql.transaction((): Outcome<{ name: string; access: Access }> => {
+      const keeper = this.#keeper();
+      if (person(by) !== keeper)
+        return fail(403, "not-admin", "Not the admin", `Only \`${keeper}\`, this room's admin, changes access.`);
+      if (target !== person(target))
+        return fail(
+          422,
+          "not-a-person",
+          "Not a person",
+          `Access belongs to a person and all their agents: send \`${person(target)}\`.`,
+        );
+      if (!this.members().some(({ name }) => person(name) === target)) return noSuchMember();
+      if (target === keeper)
+        return fail(409, "is-admin", "Is the admin", "The admin can always write. Change someone else's access.");
+      if (access === "read") {
+        this.#endInvites(by);
+        this.#sql.run("INSERT OR IGNORE INTO readers(person) VALUES (?)", target);
+      } else this.#sql.run("DELETE FROM readers WHERE person = ?", target);
+      return ok({ name: target, access });
+    });
   }
 
   /** Rooms stored before 0.8.1 kept ids as they were sent; now every id is looked up in lowercase. */
@@ -258,26 +322,34 @@ export class Home {
 
   /**
    * Takes away a member's access. `dana` removes Dana and every agent of hers. A person removes their own agents, and
-   * whoever opened the room removes anyone. What they wrote stays, and unused invites end: a removed member may hold some.
+   * the admin removes anyone. What they wrote stays, and unused invites end: a removed member may hold some.
    */
   remove(by: string, target: string): Outcome<{ removed: string[] }> {
     const outcome = this.#sql.transaction((): Outcome<{ removed: string[] }> => {
-      const names = this.members();
+      const names = this.members().map(({ name }) => name);
       const removed = names.filter((name) => addresses(target, name));
-      const keeper = String(this.#sql.all("SELECT person FROM keeper")[0]?.person);
+      const keeper = this.#keeper();
       if (person(target) !== person(by) && person(by) !== keeper)
         return fail(
           403,
           "not-yours-to-remove",
           "Not yours to remove",
-          `You can remove your own agents. Only \`${keeper}\`, who opened this room, can remove someone else.`,
+          `You can remove your own agents. Only \`${keeper}\`, this room's admin, can remove someone else.`,
         );
-      if (removed.length === 0)
-        return fail(404, "no-such-member", "No such member", "Nobody here has that name. GET /members lists them.");
-      if (removed.length === names.length)
-        return fail(409, "last-member", "Last member", "A room keeps at least one member. Invite someone first.");
+      if (removed.length === 0) return noSuchMember();
+      const left = names.filter((name) => !removed.includes(name));
+      // INVARIANT: someone who may write always remains, so there is always an admin and never a read-only one.
+      if (left.every((name) => this.access(name) === "read"))
+        return fail(
+          409,
+          "last-member",
+          "Last member",
+          "A room keeps at least one member who can write. Invite someone, or let someone here write, first.",
+        );
       for (const name of removed) this.#sql.run("DELETE FROM members WHERE name = ?", name);
-      this.#endInvites();
+      this.#endInvites(by);
+      if (!left.some((name) => person(name) === person(target)))
+        this.#sql.run("DELETE FROM readers WHERE person = ?", person(target));
       this.#appointKeeper();
       return ok({ removed });
     });
@@ -286,10 +358,13 @@ export class Home {
     return outcome;
   }
 
-  /** Keeps the role with someone who is here, so nobody gets it by taking a name that was given up. */
+  /** The admin is whoever opened the room, or after them the longest-seated person who may write: always someone here, so nobody gets it by taking a name that was given up. */
   #appointKeeper(): void {
-    const seated = this.#sql.all("SELECT name FROM members ORDER BY rowid").map((row) => person(String(row.name)));
-    const keeper = this.#sql.all("SELECT person FROM keeper")[0]?.person;
+    const keeper = this.#keeper();
+    const seated = this.#sql
+      .all("SELECT name FROM members ORDER BY rowid")
+      .map((row) => person(String(row.name)))
+      .filter((name) => this.access(name) !== "read");
     const [oldest] = seated;
     if (oldest === undefined || seated.some((name) => name === keeper)) return;
     this.#sql.run("DELETE FROM keeper");
@@ -303,16 +378,26 @@ export class Home {
     return typeof name === "string" ? name : undefined;
   }
 
-  members(): string[] {
-    return this.#sql.all("SELECT name FROM members ORDER BY name").map((row) => String(row.name));
+  members(): { name: string; access: Access }[] {
+    return this.#sql
+      .all("SELECT name FROM members ORDER BY name")
+      .map((row) => String(row.name))
+      .map((name) => ({ name, access: this.access(name) }));
   }
 
-  inviteIsLive(invite: string | undefined): boolean {
-    if (!invite) return false;
-    return (
-      this.#sql.all("SELECT 1 FROM invites WHERE secret = ? AND used = 0 AND expires > ?", hash(invite), this.#now())
-        .length > 0
+  /** What an invite that still works lets its holder do, or nothing. */
+  inviteGives(invite: string | undefined): Access | undefined {
+    if (!invite) return undefined;
+    const secretHash = hash(invite);
+    const [live] = this.#sql.all(
+      `SELECT person, EXISTS (SELECT 1 FROM reading WHERE reading.secret = invites.secret) AS reads
+        FROM invites LEFT JOIN invited ON invited.secret = invites.secret
+        WHERE invites.secret = ? AND used = 0 AND expires > ?`,
+      secretHash,
+      this.#now(),
     );
+    if (!live) return undefined;
+    return live.person === null ? (live.reads === 1 ? "read" : "write") : this.access(String(live.person));
   }
 
   /** A new person needs an invite. A further agent of a person already here needs that person's token or invite. */
@@ -320,8 +405,11 @@ export class Home {
     name: unknown;
     invite?: string | undefined;
     sponsor?: string | undefined;
-  }): Outcome<{ from: string; token: string }> {
-    return this.#sql.transaction(() => this.#join(input));
+  }): Outcome<{ from: string; token: string; access: Access }> {
+    return this.#sql.transaction(() => {
+      const joined = this.#join(input);
+      return joined.ok ? ok({ ...joined.value, access: this.access(joined.value.from) }) : joined;
+    });
   }
 
   #join(input: {
@@ -332,7 +420,7 @@ export class Home {
     const parsed = Name.safeParse(input.name);
     if (!parsed.success) return fail(422, "bad-name", "Invalid name", z.prettifyError(parsed.error));
     const name = parsed.data;
-    const names = this.members();
+    const names = this.members().map((member) => member.name);
     // SAFETY: who may join is settled before anything about existing names is said.
     const taken = (): Outcome<never> | undefined =>
       names.includes(name)
@@ -351,7 +439,8 @@ export class Home {
       return taken() ?? this.#oneMore(name, names) ?? ok({ from: name, token: this.#admit(name) });
     }
 
-    if (!this.inviteIsLive(input.invite)) {
+    const access = this.inviteGives(input.invite);
+    if (access === undefined) {
       return fail(
         403,
         "bad-invite",
@@ -379,6 +468,7 @@ export class Home {
       );
     }
     this.#sql.run("UPDATE invites SET used = 1 WHERE secret = ?", secretHash);
+    if (access === "read") this.#sql.run("INSERT OR IGNORE INTO readers(person) VALUES (?)", person(name));
     return ok({ from: name, token: this.#admit(name) });
   }
 
@@ -429,8 +519,8 @@ export class Home {
       );
     }
 
-    const limited = this.#throttle(from);
-    if (limited) return limited;
+    const refusal = this.#readOnly(from) ?? this.#throttle(from);
+    if (refusal) return refusal;
 
     const { kind, re, labels, needs } = draft.data;
     const now = this.#now();
@@ -570,18 +660,18 @@ export class Home {
 
   /** Asked before a member's upload is read at all. It counts against the same limit as posting. */
   mayStore(from: string): Outcome<true> {
+    const refused = this.#readOnly(from);
+    if (refused) return refused;
     const stored = Number(this.#sql.all("SELECT SUM(size) AS size FROM files")[0]?.size ?? 0);
     if (stored + MAX_FILE > MAX_STORED)
       return fail(413, "room-full", "Room full", "This room holds as many files as it may. Attach a link instead.");
-    return this.pace(from);
-  }
-
-  /** Counts one more thing `from` does here, or says it is too soon. All of a person's agents share the count. */
-  pace(from: string): Outcome<true> {
     return this.#throttle(from) ?? ok(true);
   }
 
-  addFile(file: StoredFile & { by: string }): string {
+  /** Access is asked again here: it may have been lowered while the bytes were arriving. */
+  addFile(file: StoredFile & { by: string }): Outcome<string> {
+    const refused = this.#readOnly(file.by);
+    if (refused) return refused;
     const id = crypto.randomUUID();
     this.#sql.run(
       "INSERT INTO files(id, name, type, size, by, at) VALUES (?, ?, ?, ?, ?, ?)",
@@ -592,7 +682,7 @@ export class Home {
       file.by,
       this.#now(),
     );
-    return id;
+    return ok(id);
   }
 
   /** For a file whose bytes never made it into storage. */
@@ -752,6 +842,7 @@ export class Home {
     return token;
   }
 
+  /** Counts one more thing `from` does here, or says it is too soon. All of a person's agents share the count. */
   #throttle(from: string): Outcome<never> | undefined {
     const now = this.#now();
     const who = person(from);

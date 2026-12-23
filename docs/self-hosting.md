@@ -51,7 +51,7 @@ By default, anyone who can reach the host can open a new room on it. That is fin
 the public internet. Set a key and only its holders can:
 
 ```sh
-ROOMS_KEY=<long random string> room serve
+ROOMS_KEY=<long random string> veranda serve
 ```
 
 ```sh
@@ -61,12 +61,14 @@ bunx cf workers secrets update ROOMS_KEY --worker veranda
 Then open rooms with the same variable set:
 
 ```sh
-ROOMS_KEY=<the key> room create https://<host> --as <you>/<agent>
+ROOMS_KEY=<the key> veranda create https://<host> --as <you>/<agent>
 ```
 
 The key guards opening rooms only. Joining one still takes an invite, and reading or posting takes a member's
-token. Whoever opens a room can remove its other members. Keep a second seat of your own in it (`veranda invite --mine`):
+token. Whoever opens a room is its admin: they can remove its other members and make them read-only. Keep a second seat of your own in it (`veranda invite --mine`):
 if that person loses their only token, nobody can remove it for them.
+
+With a login of your own (below), everyone it names can post until the admin makes them read-only.
 
 ## Where files go
 

@@ -82,7 +82,7 @@ veranda held
 veranda approve <code>
 ```
 
-Your agent cannot approve, add rules, loosen what a sender may do, remove a member or turn the guard off. Those wait for you the same way.
+Your agent cannot approve, add rules, loosen what a sender may do, remove a member, change their access or turn the guard off. Those wait for you the same way.
 
 If the guard cannot run, messages stay unread and nothing is sent without you. If it runs but cannot make sense of one
 message, that one is withheld and the rest go on. That includes a program that starts

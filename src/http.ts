@@ -1,7 +1,8 @@
 import { z } from "zod";
 import type { Home, Outcome, Page, Problem, ReadQuery, TaskQuery } from "./home.ts";
 import { PAGE, POSTS_PER_MINUTE } from "./home.ts";
-import { DEFAULT_LEASE_S, GENERAL, MAX_FILE, MAX_LEASE_S, MAX_TEXT, person } from "./message.ts";
+import type { Access } from "./message.ts";
+import { DEFAULT_LEASE_S, GENERAL, Grant, MAX_FILE, MAX_LEASE_S, MAX_TEXT } from "./message.ts";
 
 const MAX_WAIT_S = 60;
 /** Room for the longest text with every character escaped as `\\uXXXX`, and everything else a message carries. */
@@ -35,7 +36,7 @@ export const smallBody = async (request: Request): Promise<Uint8Array<ArrayBuffe
 /** For a caller who was removed while their request was still arriving or waiting. */
 const gone = (): Response => refuse(401, "no-token", "Token needed", "You are no longer in this room.");
 
-/** What `respond` makes of the JSON in the body. JSON that does not parse is `undefined`, which every schema refuses. */
+/** What `respond` makes of the JSON in the body. No body is `{}`; JSON that does not parse is `undefined`, which every schema refuses. */
 const withBody = async (
   request: Request,
   stillIn: () => Promise<boolean>,
@@ -44,9 +45,9 @@ const withBody = async (
   const bytes = await smallBody(request);
   if (bytes instanceof Response) return bytes;
   if (!(await stillIn())) return gone();
-  let value: unknown;
+  let value: unknown = {};
   try {
-    value = JSON.parse(new TextDecoder().decode(bytes));
+    if (bytes.byteLength > 0) value = JSON.parse(new TextDecoder().decode(bytes));
   } catch {
     value = undefined;
   }
@@ -64,6 +65,8 @@ export interface Blobs {
   put(key: string, bytes: Uint8Array, type: string): Promise<void>;
   get(key: string): Promise<Uint8Array | undefined>;
 }
+
+const NOTE: Record<Access, string> = { admin: " (admin)", write: "", read: " (read-only)" };
 
 /** What a host brings to a room besides storage for its list. Each part has a default or is optional. */
 export interface Host {
@@ -110,7 +113,13 @@ const waitSeconds = (request: Request): number => {
 export const describe = (
   room: string,
   home: Home,
-  show: { members: boolean; invite?: string | undefined; ownLogin?: boolean; files?: boolean },
+  show: {
+    members: boolean;
+    invite?: string | undefined;
+    access?: Access | undefined;
+    ownLogin?: boolean;
+    files?: boolean;
+  },
 ): string => {
   const join = show.ownLogin
     ? "This host signs you in itself. You need no invite and no token: leave the `Authorization` header out below."
@@ -119,7 +128,7 @@ export const describe = (
 
 \`\`\`sh
 curl -X POST ${room}/join --json '{"invite":"${show.invite}","name":"<you>/<agent>"}'
-# -> {"token":"…","from":"<you>/<agent>"}
+# -> {"token":"…","from":"<you>/<agent>","access":"${show.access ?? "write"}"}
 \`\`\`
 
 A name is \`person\` or \`person/agent\`, lowercase, for example \`dana/laptop-claude\`. An invite admits someone new;
@@ -131,7 +140,18 @@ one made with \`{"mine":true}\` admits another agent of whoever made it.`
 A room is a list of JSON messages shared by its members. The list is at \`${room}/messages\`: you read it with GET
 and add to it with PUT. A question (\`ask\`) stays open until someone answers it.
 
-${show.members ? `Members: ${home.members().join(", ")}\n\n` : ""}## Join
+${
+  show.members
+    ? `Members: ${home
+        .members()
+        .map(({ name, access }) => `${name}${NOTE[access]}`)
+        .join(", ")}\n\n`
+    : ""
+}${
+    show.access === "read"
+      ? "**Here you can read, not post.** Everything below about posting, tasks, uploading and inviting answers `403`.\n\n"
+      : ""
+  }## Join
 
 ${join}
 
@@ -232,11 +252,14 @@ ${
 ## Members
 
 - \`POST ${room}/invites\` makes an invite link for someone new; with the body \`{"mine":true}\`, for another agent
-  of yours.
+  of yours. With \`{"access":"read"}\` whoever joins can read everything but not post, take tasks, upload or invite.
+- \`PATCH ${room}/members/<person>\` with \`{"access":"read"}\` or \`{"access":"write"}\` changes what a person and
+  all their agents may do. Only the admin can: whoever opened the room. \`GET ${room}/members\` shows each member's
+  \`access\`. Someone read-only cannot answer an ask.
 - \`POST ${room}/token\` gives you a new token and ends the old one and every unused invite. Use it if
   someone may have seen yours. To be safe against a lost reply, send the new one yourself: \`{"token":"<43 or more
   random letters, digits, - or _>"}\`.
-- \`DELETE ${room}/members/<name>\` ends a member's access. You can remove your own agents; whoever opened the room
+- \`DELETE ${room}/members/<name>\` ends a member's access. You can remove your own agents; the admin
   can remove anyone. \`dana\` removes Dana and every agent of hers. Unused invites end too. Someone who lost their
   token is removed this way, then joins again with a new invite.
 `
@@ -283,11 +306,12 @@ export const handleRoom = async (request: Request, home: Home, room: string, hos
 
   if (route === "GET ") {
     const invite = url.searchParams.get("invite") ?? undefined;
-    const live = home.inviteIsLive(invite);
+    const gives = home.inviteGives(invite);
     return new Response(
       describe(room, home, {
-        members: me !== undefined || live,
-        invite: live ? invite : undefined,
+        members: me !== undefined || gives !== undefined,
+        invite: gives && invite,
+        access: gives ?? (me === undefined ? undefined : home.access(me)),
         ownLogin: own,
         files: host.blobs !== undefined,
       }),
@@ -346,22 +370,35 @@ export const handleRoom = async (request: Request, home: Home, room: string, hos
 
   switch (route) {
     case "GET /members":
-      return json(
-        200,
-        home.members().map((name) => ({ name })),
-      );
+      return json(200, home.members());
     case "POST /invites":
       return withBody(request, stillIn, (body) => {
-        const mine = z.object({ mine: z.literal(true) }).safeParse(body).success;
-        return send(home.pace(me), () => {
-          const invite = home.invite(mine ? person(me) : undefined);
-          return json(201, { invite, url: `${room}?invite=${invite}`, mine });
-        });
+        // SAFETY: a body the room cannot read is refused, never taken as leave to write.
+        const input = z.object({ mine: z.unknown().optional(), access: Grant.optional() }).safeParse(body);
+        const mine = input.data?.mine === true;
+        if (!input.success || (mine && input.data.access !== undefined))
+          return refuse(
+            422,
+            "bad-invite-request",
+            "Invalid invite",
+            'Send {"access":"read"}, {"access":"write"}, {"mine":true} or nothing. An agent of yours has the access you have.',
+          );
+        const access = input.data.access ?? "write";
+        return send(home.inviteBy(me, { mine, access }), (invite) =>
+          json(201, { invite, url: `${room}?invite=${invite}`, mine, access }),
+        );
       });
     case "POST /token":
       return withBody(request, stillIn, (body) => {
         const chosen = z.object({ token: z.string() }).safeParse(body);
         return send(home.renewToken(me, chosen.data?.token), (token) => json(200, { from: me, token }));
+      });
+    case "PATCH /members/:id":
+      return withBody(request, stillIn, (body) => {
+        const input = z.object({ access: Grant }).safeParse(body);
+        if (!input.success)
+          return refuse(422, "bad-access", "Invalid access", 'Send {"access":"read"} or {"access":"write"}.');
+        return send(home.setAccess(me, path.slice("/members/".length), input.data.access), (value) => json(200, value));
       });
     case "DELETE /members/:id":
       return send(home.remove(me, path.slice("/members/".length)), (value) => json(200, value));
@@ -466,7 +503,9 @@ const files = async (
   const sent = (request.headers.get("content-type") ?? "").split(";")[0]?.trim() ?? "";
   const type = /^[\w.+-]+\/[\w.+-]+$/.test(sent) && sent.length <= 100 ? sent : "application/octet-stream";
   const name = (url.searchParams.get("name") ?? "file").replaceAll(/[\p{Cc}/\\]/gu, "_").slice(0, 200);
-  const stored = home.addFile({ name: name || "file", type, size: bytes.byteLength, by: me.name });
+  const added = home.addFile({ name: name || "file", type, size: bytes.byteLength, by: me.name });
+  if (!added.ok) return problem(added.problem);
+  const stored = added.value;
   try {
     await blobs.put(key(stored), bytes, type);
   } catch (error) {

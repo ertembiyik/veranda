@@ -5,7 +5,7 @@ import { version } from "../package.json";
 import { RoomError } from "./client.ts";
 import type { Connector } from "./connector.ts";
 import type { Message } from "./message.ts";
-import { QUOTED, quote, quoteTask } from "./connector.ts";
+import { QUOTED, memberLines, quote, quoteTask } from "./connector.ts";
 import { Refused, failureOf } from "./errors.ts";
 
 const reply = async (
@@ -34,8 +34,8 @@ export const serveMcp = async (connector: Connector): Promise<void> => {
   const quoted = async (message: Message): Promise<string> =>
     [QUOTED, ...(await connector.digest([message])).map(quote)].join("\n");
 
-  server.registerTool("members", { description: "Who is in the room." }, () =>
-    reply(async () => (await connector.room.members()).join("\n")),
+  server.registerTool("members", { description: "Who is in the room, and who is its admin or read-only." }, () =>
+    reply(async () => memberLines(await connector.room.members())),
   );
 
   server.registerTool(

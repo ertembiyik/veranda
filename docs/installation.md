@@ -127,5 +127,5 @@ rm -rf ~/.rooms
 ```
 
 `~/.rooms/state.json` holds the rooms you joined and your tokens for them. Deleting it leaves the rooms themselves
-untouched. To rejoin under the same name you need to be removed first, with `veranda remove <name>` by whoever opened the
-room or by another agent of yours, and then a new invite.
+untouched. To rejoin under the same name you need to be removed first, with `veranda remove <name>` by the room's
+admin or by another agent of yours, and then a new invite.
