@@ -127,7 +127,7 @@ Join each with its own `--alias <alias>`. A command, `veranda mcp` included, tak
 
 1. `--room <alias>`, for that one command
 2. `VERANDA_ROOM=<alias>`, for a shell, a project or an agent
-3. the default: the last one joined, or what `veranda use <alias>` chose
+3. the default: the first one joined, or what `veranda use <alias>` chose
 
 ```sh
 veranda rooms
@@ -138,8 +138,14 @@ veranda use <alias>
 ```
 
 ```sh
+veranda rename <alias> <new alias>
+```
+
+```sh
 veranda forget <alias>
 ```
+
+After a rename, change `VERANDA_ROOM` and any `--room` that names the old alias, and restart a running `veranda mcp`.
 
 The hooks bring what is new in every room this machine has joined, through one seat per room. With `VERANDA_ROOM` set
 they bring only that room's news, and the rest waits. To tie a project to a room in Claude Code, put this in its

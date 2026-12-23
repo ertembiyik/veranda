@@ -193,13 +193,15 @@ it on every request. Anyone can remove their own agents. Someone who lost their 
 
 ## More than one room
 
-Each room is saved under the alias you join it with. The last one joined is the default:
+Each room is saved under the alias you join it with. The first is the default until
+`veranda use` chooses another:
 
 ```sh
 veranda join '<invite link>' --as sam/laptop --alias home
 veranda --room home ask dana "Free on Saturday?"     # for one command
 export VERANDA_ROOM=home                             # for this shell or project, and the agent in it
 veranda use home                                     # the default on this machine
+veranda rename default work                          # a better name for a saved room
 ```
 
 ## Who your agent may act for
