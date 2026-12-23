@@ -291,7 +291,9 @@ export class Connector {
     const stored = Seat.parse(seat);
     change((state) => {
       Connector.mustBeFree(alias);
-      return { ...state, current: alias, rooms: { ...state.rooms, [alias]: stored } };
+      const { current } = state;
+      const kept = current !== undefined && state.rooms[current] ? current : alias;
+      return { ...state, current: kept, rooms: { ...state.rooms, [alias]: stored } };
     });
     return new Connector(alias, stored);
   }
@@ -317,6 +319,17 @@ export class Connector {
   static use(alias: string): void {
     Connector.open(alias);
     change((state) => ({ ...state, current: alias }));
+  }
+
+  /** Saves a room under another alias; its place, rules and what is held for approval go with it. */
+  static rename(from: string, to: string): void {
+    Connector.open(from);
+    change((state) => {
+      if (state.rooms[to]) throw new Refused(`A room is already saved as \`${to}\`. Choose another name.`);
+      const rooms = Object.entries(state.rooms).map(([alias, seat]) => [alias === from ? to : alias, seat] as const);
+      const { current } = state;
+      return { ...state, rooms: Object.fromEntries(rooms), ...(current === from ? { current: to } : {}) };
+    });
   }
 
   static open(named?: string): Connector {
@@ -737,14 +750,18 @@ export class Connector {
 
   #seat(): Seat {
     const seat = load().rooms[this.#alias];
-    if (!seat) throw new Refused(`The room \`${this.#alias}\` was removed from this machine.`);
+    if (!seat)
+      throw new Refused(`The room \`${this.#alias}\` is no longer saved on this machine: it was renamed or forgotten.`);
     return seat;
   }
 
   #update(next: (seat: Seat) => Partial<Seat>): void {
     change((state) => {
       const seat = state.rooms[this.#alias];
-      if (!seat) throw new Refused(`The room \`${this.#alias}\` was removed from this machine.`);
+      if (!seat)
+        throw new Refused(
+          `The room \`${this.#alias}\` is no longer saved on this machine: it was renamed or forgotten.`,
+        );
       return { ...state, rooms: { ...state.rooms, [this.#alias]: { ...seat, ...next(seat) } } };
     });
   }

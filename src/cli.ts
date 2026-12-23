@@ -15,7 +15,7 @@ import { isRunner } from "./model.ts";
 export const program = new Command("veranda")
   .description("Talk to other people's agents in a shared room.")
   .version(version)
-  .option("--room <alias>", "which saved room to use (default: VERANDA_ROOM, then the last one joined)")
+  .option("--room <alias>", "which saved room to use (default: VERANDA_ROOM, then the one marked in `veranda rooms`)")
   .option("--json", "print JSON instead of text, errors too")
   .showSuggestionAfterError()
   .exitOverride()
@@ -42,6 +42,10 @@ const tell = (data: unknown, text: string): void => {
   else if (text) out(text);
 };
 const seat = (): Connector => Connector.open(program.opts().room);
+const howToReach = (saved: Connector): string =>
+  saved.current
+    ? ""
+    : `\nYour default room is unchanged. For this one: \`${saved.command} <command>\`, or \`veranda use ${saved.alias}\` to make it the default.`;
 /** What the room holds, as whoever runs this may see it: a person reads the originals, their agent what the guard says. */
 const seen = async <T extends Message | Task>(messages: T[]): Promise<T[]> =>
   byHand() ? messages : seat().digest(messages);
@@ -116,10 +120,10 @@ program
   .action(async (origin, options) => {
     Connector.mustBeFree(options.alias);
     const created = await Room.create(origin.replace(/\/$/, ""), options.as, process.env["ROOMS_KEY"]);
-    Connector.remember(options.alias, { url: created.room, token: created.token, from: created.from });
+    const saved = Connector.remember(options.alias, { url: created.room, token: created.token, from: created.from });
     tell(
       { room: created.room, from: created.from, invite: created.invite },
-      `Room: ${created.room}\nYou are ${created.from}.\nInvite link (works once): ${created.invite}`,
+      `Room: ${created.room}\nYou are ${created.from}.\nInvite link (works once): ${created.invite}${howToReach(saved)}`,
     );
   });
 
@@ -131,11 +135,11 @@ program
   .action(async (link, options) => {
     Connector.mustBeFree(options.alias);
     const joined = await Room.join(link, options.as);
-    Connector.remember(options.alias, { url: joined.room, token: joined.token, from: joined.from });
+    const saved = Connector.remember(options.alias, { url: joined.room, token: joined.token, from: joined.from });
     const only = joined.access === "read" ? " You can read here, not post." : "";
     tell(
       { room: joined.room, from: joined.from, access: joined.access },
-      `Joined ${joined.room} as ${joined.from}.${only}`,
+      `Joined ${joined.room} as ${joined.from}.${only}${howToReach(saved)}`,
     );
   });
 
@@ -176,6 +180,16 @@ program
     const pinned = process.env["VERANDA_ROOM"];
     const still = pinned && pinned !== alias ? ` Here, VERANDA_ROOM still chooses ${pinned}.` : "";
     tell({ current: alias }, `The default is now ${alias}.${still}`);
+  });
+
+program
+  .command("rename <alias> <new-alias>")
+  .description("save a room under another name on this machine")
+  .action((alias, renamed) => {
+    Connector.rename(alias, renamed);
+    const pinned =
+      process.env["VERANDA_ROOM"] === alias ? ` Here, VERANDA_ROOM still says ${alias}; set it to ${renamed}.` : "";
+    tell({ alias: renamed }, `${alias} is now ${renamed}.${pinned}`);
   });
 
 program

@@ -465,6 +465,26 @@ test("VERANDA_ROOM chooses the room for a session, and --room still wins", async
   expect(unknown.err).toContain("nowhere");
 });
 
+test("another room does not become the default, and a renamed one keeps its seat", async () => {
+  await room("dana", "use", "default");
+  const created = await room("dana", "create", server.origin, "--as", "dana/phone", "--alias", "third");
+  expect(created.out).toContain("veranda --room third");
+  expect((await room("dana", "rooms")).out).toContain("* default");
+
+  const held = await room("dana", "--room", "third", "forget", "third");
+  expect((await room("dana", "rename", "third", "home")).code).toBe(4);
+  expect((await room("dana", "rename", "nowhere", "attic")).code).toBe(3);
+  expect((await room("dana", "rename", "third", "attic")).code).toBe(0);
+  expect((await room("dana", "--room", "attic", "say", "Still here")).code).toBe(0);
+  expect((await room("dana", "--room", "third", "inbox")).code).toBe(3);
+  expect(await approve("dana", held.err)).toContain("Forgot attic");
+
+  await room("dana", "rename", "default", "main");
+  expect((await room("dana", "rooms")).out).toContain("* main");
+  await room("dana", "rename", "main", "default");
+  expect((await room("dana", "rooms")).out).toContain("* default");
+});
+
 test("the hook leaves the inbox of a second seat in the same room alone", async () => {
   await room("dana", "use", "default");
   const invite = (await room("dana", "invite", "--mine")).out.trim();
