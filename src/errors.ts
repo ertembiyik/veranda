@@ -1,6 +1,6 @@
 import { RoomError, UNREACHABLE } from "./client.ts";
 
-/** What `room` exits with. A hook always exits 1 instead: agents read a hook's 2 as "stop everything". */
+/** What `veranda` exits with. A hook always exits 1 instead: agents read a hook's 2 as "stop everything". */
 export const EXIT_CODES = {
   internal_error: 1,
   usage_error: 2,
@@ -14,7 +14,7 @@ export const EXIT_CODES = {
 } as const;
 export type ErrorCode = keyof typeof EXIT_CODES;
 
-/** Something `room` will not do, said so that an agent knows what to do instead. */
+/** Something `veranda` will not do, said so that an agent knows what to do instead. */
 export class Refused extends Error {
   constructor(
     message: string,

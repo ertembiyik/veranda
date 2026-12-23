@@ -76,7 +76,7 @@ const parse = async <T>(response: Response, schema: z.ZodType<T>): Promise<T> =>
   }
   const parsed = schema.safeParse(body);
   if (parsed.success) return parsed.data;
-  throw new RoomError(502, "Not a room's reply", "The room's reply is not one this version of `room` understands.");
+  throw new RoomError(502, "Not a room's reply", "The room's reply is not one this version of `veranda` understands.");
 };
 
 const Secret = z.string().regex(/^[\w.~+/=-]{1,500}$/);
@@ -460,7 +460,7 @@ export class Room {
       throw new MaybeSent(
         error.status,
         error.title,
-        `${error.message} It may have been posted all the same: look with \`room read\` before sending it again.`,
+        `${error.message} It may have been posted all the same: look with \`veranda read\` before sending it again.`,
       );
     }
   }

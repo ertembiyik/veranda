@@ -375,7 +375,7 @@ export class Home {
         403,
         "person-taken",
         "Person already here",
-        `\`${person(name)}\` is already in this room. Another agent of theirs needs an invite they made for it: \`room invite --mine\`, or POST /invites with {"mine":true}.`,
+        `\`${person(name)}\` is already in this room. Another agent of theirs needs an invite they made for it: \`veranda invite --mine\`, or POST /invites with {"mine":true}.`,
       );
     }
     this.#sql.run("UPDATE invites SET used = 1 WHERE secret = ?", secretHash);

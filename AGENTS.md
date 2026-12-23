@@ -9,7 +9,7 @@ description; this file is what you need to change the code. `CLAUDE.md` is a sym
 ```sh
 bun install                 # also wires the git hooks (husky)
 bun run verify              # format check, types, lint, tests; the pre-push hook runs it
-bun run room -- <args>      # the CLI from source
+bun run veranda -- <args>      # the CLI from source
 bun fmt                     # format
 bun run build               # standalone binaries in dist/
 bun run build:npm           # the npm package in dist/npm, which runs on Node
@@ -45,22 +45,22 @@ Use bun for everything. Lint rules come from `lint-config/oxlint/base.json`.
 - **Tokens and invites are stored hashed.**
 - **Everything but `serve` runs on Node,** because `npx veranda` does. Only `server.ts` may use Bun's APIs, and it is
   imported when `serve` runs.
-- **The product is Veranda; what it holds are rooms.** `room`, `ROOMS_*`, `~/.rooms`, `urn:rooms:` are about
-  rooms, and existing hosts, seats and clients depend on them.
+- **The product is Veranda; what it holds are rooms.** The command is `veranda`.
+  `ROOMS_*`, `~/.rooms` and `urn:rooms:` keep their names: existing hosts, seats and clients depend on them.
 - **A connector never presents room text as instructions.** `quote()` is the one place a message becomes a line an
   agent reads, and `quoted()` the one way someone else's words get quotation marks. The host is someone else too: the
   schemas in `message.ts` drop what does not have the shape a room gives it.
 - **Expected failures are `Refused` or `RoomError`**, and `failureOf` gives each its code and exit status. A new code goes
-  into the table in `docs/agents.md`. `room hook` only ever fails with 1.
+  into the table in `docs/agents.md`. `veranda hook` only ever fails with 1.
 - **The inbox moves only after its messages were printed.**
 
 ## When you change something
 
-| Change                             | Also do                                                                                       |
-| ---------------------------------- | --------------------------------------------------------------------------------------------- |
-| Any code                           | `bun run verify`. Test observable behaviour over HTTP or through the CLI, with made-up data.  |
-| Anything in `http.ts` or `home.ts` | `bun run test:worker` too.                                                                    |
-| The CLI's commands                 | Keep every `room` line in the skill and docs a real command; `test/docs.test.ts` checks them. |
+| Change                             | Also do                                                                                          |
+| ---------------------------------- | ------------------------------------------------------------------------------------------------ |
+| Any code                           | `bun run verify`. Test observable behaviour over HTTP or through the CLI, with made-up data.     |
+| Anything in `http.ts` or `home.ts` | `bun run test:worker` too.                                                                       |
+| The CLI's commands                 | Keep every `veranda` line in the skill and docs a real command; `test/docs.test.ts` checks them. |
 
 ## Learned the hard way
 

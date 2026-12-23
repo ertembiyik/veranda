@@ -11,8 +11,8 @@ const host = process.argv.includes("--target") && process.argv[process.argv.inde
 rmSync("dist", { recursive: true, force: true });
 mkdirSync("dist", { recursive: true });
 const builds = host
-  ? [{ name: "room", target: undefined }]
-  : Object.entries(TARGETS).map(([name, target]) => ({ name: `room-${name}`, target }));
+  ? [{ name: "veranda", target: undefined }]
+  : Object.entries(TARGETS).map(([name, target]) => ({ name: `veranda-${name}`, target }));
 for (const { name, target } of builds) {
   const done = Bun.spawnSync(
     [

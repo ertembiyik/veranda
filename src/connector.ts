@@ -85,7 +85,7 @@ export class HeldBack extends Refused {
     act: string,
   ) {
     super(
-      `Held back: ${why}\nShow your person this, word for word:\n${act}\nIf they agree, they type \`approve ${approval}\` as their whole message to you, or run \`room approve ${approval}\` in their own terminal. You cannot approve it for them. \`room drop ${approval}\` discards it.`,
+      `Held back: ${why}\nShow your person this, word for word:\n${act}\nIf they agree, they type \`approve ${approval}\` as their whole message to you, or run \`veranda approve ${approval}\` in their own terminal. You cannot approve it for them. \`veranda drop ${approval}\` discards it.`,
       "held_back",
     );
   }
@@ -254,6 +254,10 @@ type Post = Omit<Send, "labels" | "attachments"> & {
   lease?: number;
 };
 
+/** The room used when a command names none. With `VERANDA_ROOM`, two sessions here use different ones at once. */
+const preferred = ({ current }: { current?: string | undefined }): string | undefined =>
+  process.env["VERANDA_ROOM"] || current;
+
 /** A member's place in one room, with the duties a connector owes the person behind it. */
 export class Connector {
   readonly room: Room;
@@ -284,15 +288,16 @@ export class Connector {
   /** The saved room, or nothing when this machine has not joined one. */
   static saved(alias?: string): Connector | undefined {
     const state = load();
-    const name = alias ?? state.current;
+    const name = alias ?? preferred(state);
     const seat = name === undefined ? undefined : state.rooms[name];
     return name === undefined || seat === undefined ? undefined : new Connector(name, seat);
   }
 
   /** Every room this machine has joined, the current one first. */
   static all(): Connector[] {
-    const { current, rooms } = load();
-    return Object.entries(rooms)
+    const state = load();
+    const current = preferred(state);
+    return Object.entries(state.rooms)
       .toSorted(([a], [b]) => Number(b === current) - Number(a === current))
       .map(([alias, seat]) => new Connector(alias, seat));
   }
@@ -303,13 +308,14 @@ export class Connector {
     change((state) => ({ ...state, current: alias }));
   }
 
-  static open(alias?: string): Connector {
-    const saved = Connector.saved(alias);
+  static open(named?: string): Connector {
+    const saved = Connector.saved(named);
     if (saved) return saved;
+    const alias = named ?? process.env["VERANDA_ROOM"];
     throw new Refused(
       alias
         ? `No room saved as \`${alias}\`. Known: ${Object.keys(load().rooms).join(", ") || "none"}.`
-        : "No room yet. Run `room join <invite link> --as <you>/<agent>` or `room create <origin> --as <you>/<agent>`.",
+        : "No room yet. Run `veranda join <invite link> --as <you>/<agent>` or `veranda create <origin> --as <you>/<agent>`.",
       "no_room",
     );
   }
@@ -319,12 +325,12 @@ export class Connector {
   }
 
   get current(): boolean {
-    return load().current === this.#alias;
+    return preferred(load()) === this.#alias;
   }
 
   /** How a command for this room starts. */
   get command(): string {
-    return this.current ? "room" : `room --room ${this.#alias}`;
+    return this.current ? "veranda" : `veranda --room ${this.#alias}`;
   }
 
   /** Takes the room off this machine. The seat stays in the room, but nobody here can use it again. */
@@ -404,7 +410,7 @@ export class Connector {
       // INVARIANT: only a guard that is down holds messages back; one it cannot read must not hold up the rest.
       if (failed.length > 0 && !(await works(runner)))
         throw new Refused(
-          `${failed.length} message(s) could not be checked, so they are not shown (${why}). Try again. Your person can read them with \`room read\` in a terminal.`,
+          `${failed.length} message(s) could not be checked, so they are not shown (${why}). Try again. Your person can read them with \`veranda read\` in a terminal.`,
         );
     }
     return messages.map((message) => {
@@ -545,7 +551,8 @@ export class Connector {
   /** Taking a rule away needs nobody's leave. */
   forbid(number: number): void {
     this.#update(({ rules }) => {
-      if (rules[number - 1] === undefined) throw new Refused(`There is no rule ${number}. \`room rules\` lists them.`);
+      if (rules[number - 1] === undefined)
+        throw new Refused(`There is no rule ${number}. \`veranda rules\` lists them.`);
       return { rules: rules.toSpliced(number - 1, 1) };
     });
   }
@@ -612,7 +619,7 @@ export class Connector {
   /** Extends a hold. It never takes a task, so it cannot get round whose tasks this member may take. */
   async renew(task: string, lease?: number): Promise<Message> {
     if (!this.#holds(await this.room.taskById(task)))
-      throw new Refused("You do not hold that task. Take it with `room claim` first.");
+      throw new Refused("You do not hold that task. Take it with `veranda claim` first.");
     return this.room.claim(task, lease === undefined ? {} : { lease });
   }
 

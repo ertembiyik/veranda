@@ -9,6 +9,7 @@ import { z } from "zod";
 import { Room } from "../src/client.ts";
 import { fileHome, serve } from "../src/server.ts";
 
+delete process.env["VERANDA_ROOM"];
 const bin = join(import.meta.dir, "../src/bin.ts");
 const homes = { sam: mkdtempSync(join(tmpdir(), "rooms-sam-")), dana: mkdtempSync(join(tmpdir(), "rooms-dana-")) };
 const folders = {
@@ -297,7 +298,7 @@ test("a link that is not an invite is refused in words", async () => {
   for (const link of ["", "rooms.example.org/r/1", `${server.origin}/r/1`]) {
     const refused = await room("dana", "join", link, "--as", "dana/tablet", "--alias", "other");
     expect(refused.code).toBe(6);
-    expect(refused.err).toStartWith("room: That is not an invite link.");
+    expect(refused.err).toStartWith("veranda: That is not an invite link.");
   }
 });
 
@@ -315,7 +316,7 @@ test("the hook brings news from every room, and an unreachable one costs the oth
   const both = await hook("dana", "session-start");
   expect(both.out).toContain("From the second room");
   expect(both.out).toContain("From the first room");
-  expect(both.out).toContain("room --room second answer");
+  expect(both.out).toContain("veranda --room second answer");
   expect((await hook("dana", "session-start")).out).toBe("");
 
   await second.answer(ask.id, { text: "Never mind" });
@@ -421,6 +422,30 @@ test("a room stored with ids in capitals still takes answers and claims on them"
   expect(opened.post("sam/laptop", crypto.randomUUID(), { kind: "claim", re: task, text: "Mine" }).ok).toBe(true);
 });
 
+test("VERANDA_ROOM chooses the room for a session, and --room still wins", async () => {
+  const pinned = async (alias: string, ...args: string[]): Promise<{ code: number; out: string; err: string }> => {
+    process.env["VERANDA_ROOM"] = alias;
+    try {
+      return await room("dana", ...args);
+    } finally {
+      delete process.env["VERANDA_ROOM"];
+    }
+  };
+  const roomOf = ({ out }: { out: string }): string | undefined => out.split("?invite=")[0];
+  await room("dana", "create", server.origin, "--as", "dana/phone", "--alias", "home");
+  await room("dana", "use", "default");
+  const home = roomOf(await room("dana", "--room", "home", "invite"));
+  expect(home).toContain("/r/");
+  expect(roomOf(await pinned("home", "invite"))).toBe(home);
+  expect(roomOf(await pinned("home", "--room", "default", "invite"))).not.toBe(home);
+  expect((await pinned("home", "rooms")).out).toContain("* home");
+  expect((await pinned("home", "use", "default")).out).toContain("still chooses home");
+  expect((await pinned("", "rooms")).out).toContain("* default");
+  const unknown = await pinned("nowhere", "inbox");
+  expect(unknown.code).toBe(3);
+  expect(unknown.err).toContain("nowhere");
+});
+
 test("the hook leaves the inbox of a second seat in the same room alone", async () => {
   await room("dana", "use", "default");
   const invite = (await room("dana", "invite", "--mine")).out.trim();
@@ -435,7 +460,7 @@ test("the hook leaves the inbox of a second seat in the same room alone", async 
 test("a saved room is forgotten only with the person's leave", async () => {
   const held = await room("dana", "forget", "codex");
   expect(held.code).toBe(5);
-  expect(held.err).toContain("room drop");
+  expect(held.err).toContain("veranda drop");
   expect(await approve("dana", held.err)).toContain("Forgot codex");
   expect((await room("dana", "rooms")).out).not.toContain("codex");
 });

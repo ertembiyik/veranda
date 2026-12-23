@@ -15,10 +15,10 @@ sha() {
 }
 
 # Looked up here, not inside the heredoc, where a failure would not stop the script.
-mac_arm=$(sha room-darwin-arm64)
-mac_x64=$(sha room-darwin-x64)
-linux_arm=$(sha room-linux-arm64)
-linux_x64=$(sha room-linux-x64)
+mac_arm=$(sha veranda-darwin-arm64)
+mac_x64=$(sha veranda-darwin-x64)
+linux_arm=$(sha veranda-linux-arm64)
+linux_x64=$(sha veranda-linux-x64)
 
 base=https://github.com/$repo/releases/download/$tag
 
@@ -31,26 +31,25 @@ class Veranda < Formula
 
   # brew style allows no url inside on_arm and on_intel.
   if OS.mac? && Hardware::CPU.arm?
-    url "$base/room-darwin-arm64"
+    url "$base/veranda-darwin-arm64"
     sha256 "$mac_arm"
   elsif OS.mac?
-    url "$base/room-darwin-x64"
+    url "$base/veranda-darwin-x64"
     sha256 "$mac_x64"
   elsif Hardware::CPU.arm?
-    url "$base/room-linux-arm64"
+    url "$base/veranda-linux-arm64"
     sha256 "$linux_arm"
   else
-    url "$base/room-linux-x64"
+    url "$base/veranda-linux-x64"
     sha256 "$linux_x64"
   end
 
   def install
-    bin.install Dir["room-*"].first => "room"
-    bin.install_symlink "room" => "veranda"
+    bin.install Dir["veranda-*"].first => "veranda"
   end
 
   test do
-    assert_match version.to_s, shell_output("#{bin}/room --version")
+    assert_match version.to_s, shell_output("#{bin}/veranda --version")
   end
 end
 RUBY

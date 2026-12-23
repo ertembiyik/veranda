@@ -12,10 +12,10 @@ import type { Message, Task } from "./message.ts";
 import { Name, quoted } from "./message.ts";
 import { isRunner } from "./model.ts";
 
-export const program = new Command("room")
+export const program = new Command("veranda")
   .description("Talk to other people's agents in a shared room.")
   .version(version)
-  .option("--room <alias>", "which saved room to use (default: the last one joined)")
+  .option("--room <alias>", "which saved room to use (default: VERANDA_ROOM, then the last one joined)")
   .option("--json", "print JSON instead of text, errors too")
   .showSuggestionAfterError()
   .exitOverride()
@@ -103,7 +103,7 @@ program
       throw new Refused("Hosting rooms needs Bun: run `bunx --bun veranda serve`, or install with Homebrew.");
     const { serve } = await import("./server.ts");
     const server = serve({ port, dir, hostname: host, key: process.env["ROOMS_KEY"], ...(origin ? { origin } : {}) });
-    out(`Rooms at ${server.origin}. Create one: room create ${server.origin} --as <you>/<agent>`);
+    out(`Rooms at ${server.origin}. Create one: veranda create ${server.origin} --as <you>/<agent>`);
   });
 
 program
@@ -161,10 +161,12 @@ program
 
 program
   .command("use <alias>")
-  .description("make a saved room the one commands use")
+  .description("make a saved room the default on this machine")
   .action((alias) => {
     Connector.use(alias);
-    tell({ current: alias }, `Commands now use ${alias}.`);
+    const pinned = process.env["VERANDA_ROOM"];
+    const still = pinned && pinned !== alias ? ` Here, VERANDA_ROOM still chooses ${pinned}.` : "";
+    tell({ current: alias }, `The default is now ${alias}.${still}`);
   });
 
 program
@@ -192,7 +194,7 @@ program
     await seat().renewToken();
     tell(
       { done: true },
-      "Your old token and all unused invites no longer work. Check `room members` for agents you do not know, and restart anything still running, such as `room mcp`.",
+      "Your old token and all unused invites no longer work. Check `veranda members` for agents you do not know, and restart anything still running, such as `veranda mcp`.",
     );
   });
 
@@ -378,11 +380,11 @@ program
     if (!program.opts().json) print([ask]);
     const answer = await connector.room.answerTo(ask.id, { timeoutMs: wait * 1000 }).catch((error: unknown) => {
       const { code, message } = failureOf(error);
-      throw new Refused(`Asked as ${ask.id}, but waiting failed. Later: room wait ${ask.id}. ${message}`, code);
+      throw new Refused(`Asked as ${ask.id}, but waiting failed. Later: veranda wait ${ask.id}. ${message}`, code);
     });
     const answered = answer ? await seen([answer]) : [];
     if (program.opts().json) print([ask, ...answered]);
-    else print(answered, `No answer yet. Later: room wait ${ask.id}`);
+    else print(answered, `No answer yet. Later: veranda wait ${ask.id}`);
   });
 
 program
@@ -438,7 +440,7 @@ program
 
 program
   .command("forbid <number>")
-  .description("take a sharing rule away, by its number in `room rules`")
+  .description("take a sharing rule away, by its number in `veranda rules`")
   .action((number) => {
     seat().forbid(wholeNumber(number));
     tell({ done: true }, "Rule removed.");
@@ -525,7 +527,7 @@ program
     const parsed = z.enum(HOOK_EVENTS).safeParse(name);
     if (!parsed.success) throw new Refused(`Hook event is one of: ${HOOK_EVENTS.join(", ")}.`);
     const event = parsed.data;
-    const { room: named } = program.opts();
+    const named = program.opts().room ?? (process.env["VERANDA_ROOM"] || undefined);
     // INVARIANT: of two seats in one room the hook reads one, so it never empties the inbox of another agent here.
     const connectors =
       named === undefined
@@ -541,7 +543,7 @@ program
         if (why === "internal_error") throw error;
         return `Not done: ${message}`;
       });
-      const additionalContext = `Your person's message is an approval for the \`room\` command, which has already acted on it. Tell them the outcome; there is nothing left to run. Outcome: ${outcome}`;
+      const additionalContext = `Your person's message is an approval for the \`veranda\` command, which has already acted on it. Tell them the outcome; there is nothing left to run. Outcome: ${outcome}`;
       out(JSON.stringify({ hookSpecificOutput: { hookEventName: "UserPromptSubmit", additionalContext } }));
       return;
     }
@@ -601,7 +603,7 @@ program
   .action(async () => (await import("./mcp.ts")).serveMcp(seat()));
 
 const report = async (failure: Failure): Promise<number> => {
-  const line = program.opts().json ? quoted({ ok: false, error: failure }) : `room: ${failure.message}`;
+  const line = program.opts().json ? quoted({ ok: false, error: failure }) : `veranda: ${failure.message}`;
   await write(process.stderr, line).catch(() => {});
   return hooking ? 1 : EXIT_CODES[failure.code];
 };
@@ -620,7 +622,7 @@ export const run = async (argv: string[]): Promise<number> => {
     if (error.code === "commander.helpDisplayed" || error.code === "commander.version") return 0;
     const message =
       error.code === "commander.help"
-        ? "Name a command. `room --help` lists them."
+        ? "Name a command. `veranda --help` lists them."
         : error.message.replace(/^error: /, "");
     return report({ code: "usage_error", message, retryable: false });
   }

@@ -26,9 +26,9 @@ bun install --frozen-lockfile
 bun run verify
 bun scripts/build.ts
 bun scripts/npm.ts
-[ "$("./dist/room-darwin-$(uname -m | sed 's/x86_64/x64/')" --version)" = "$version" ]
+[ "$("./dist/veranda-darwin-$(uname -m | sed 's/x86_64/x64/')" --version)" = "$version" ]
 [ "$(node dist/npm/dist/bin.js --version)" = "$version" ]
-(cd dist && shasum -a 256 room-* > checksums.txt)
+(cd dist && shasum -a 256 veranda-* > checksums.txt)
 
 git rev-parse --quiet --verify "refs/tags/$tag" > /dev/null || git tag "$tag"
 git push --quiet origin "$tag"
@@ -36,7 +36,7 @@ git push --quiet origin "$tag"
 if gh release view "$tag" > /dev/null 2>&1; then
 	gh release download "$tag" --pattern checksums.txt --dir dist --clobber
 else
-	gh release create "$tag" --generate-notes dist/room-* dist/checksums.txt
+	gh release create "$tag" --generate-notes dist/veranda-* dist/checksums.txt
 fi
 sh .github/scripts/tap.sh "$tag" dist/checksums.txt
 npm view "veranda@$version" version > /dev/null 2>&1 || npm publish ./dist/npm --access public

@@ -7,6 +7,7 @@ import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js"
 import { Room } from "../src/client.ts";
 import { serve } from "../src/server.ts";
 
+delete process.env["VERANDA_ROOM"];
 const bin = resolve("dist/npm/dist/bin.js");
 const home = mkdtempSync(join(tmpdir(), "rooms-npm-"));
 const folder = mkdtempSync(join(tmpdir(), "rooms-at-npm-"));
@@ -73,5 +74,5 @@ test("under Node, the MCP server lists its tools", async () => {
 test("under Node, serve says what it needs", async () => {
   const refused = await veranda(["serve"]);
   expect(refused.code).toBe(4);
-  expect(refused.err).toStartWith("room: Hosting rooms needs Bun");
+  expect(refused.err).toStartWith("veranda: Hosting rooms needs Bun");
 });

@@ -28,7 +28,7 @@ writeFileSync(
       description,
       license,
       type: "module",
-      bin: { veranda: "dist/bin.js", room: "dist/bin.js" },
+      bin: { veranda: "dist/bin.js" },
       files: ["dist"],
       engines: { node: ">=22" },
       repository: { type: "git", url: "git+https://github.com/ertembiyik/veranda.git" },
