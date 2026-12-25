@@ -11,7 +11,7 @@
   },
   "scripts": {
     "veranda": "bun src/bin.ts",
-    "verify": "bun fmt --check && bun check && bun run lint && bun test",
+    "verify": "bun fmt --check && bun check && bun run lint && bun test --parallel=4",
     "lint": "oxlint",
     "dev:worker": "cf dev",
     "test:worker": "sh scripts/test-worker.sh",
