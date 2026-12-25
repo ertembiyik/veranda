@@ -453,7 +453,7 @@ const settle = async (
   const deadline = Date.now() + ms;
   let current = page;
   while (current.messages.length === 0 && Date.now() < deadline && !signal.aborted) {
-    await home.nextPost(deadline - Date.now(), signal);
+    await home.nextNews(current.news, deadline - Date.now(), signal);
     if (!(await stillIn())) return current;
     const next = home.read({ ...filters, after: current.cursor });
     if (next.ok) current = next.value;
@@ -558,7 +558,7 @@ const messages = async (
         for (const message of page.messages)
           controller.enqueue(encoder.encode(`id: ${message.id}\ndata: ${message.json}\n\n`));
         const rest = home.read({ ...filters, after: page.cursor });
-        page = rest.ok ? rest.value : { messages: [], cursor: page.cursor };
+        page = rest.ok ? rest.value : { messages: [], cursor: page.cursor, news: page.news };
       },
     });
     return new Response(stream, { headers: { "content-type": "text/event-stream", "cache-control": "no-store" } });

@@ -131,6 +131,33 @@ test("a stream delivers messages as they arrive and resumes after the last one s
   expect(event).not.toContain("Before the stream");
 });
 
+test("a message posted while a stream is about to wait arrives at once", async () => {
+  let checks = 0;
+  const host = serve({
+    dir: mkdtempSync(join(tmpdir(), "rooms-")),
+    port: 0,
+    login: (request, home) => {
+      // INVARIANT: the first check admits the stream and reads the list; the second comes just before it waits.
+      if (request.headers.get("accept") === "text/event-stream" && (checks += 1) === 2)
+        home.post("sam/laptop", crypto.randomUUID(), { kind: "say", text: "Just in time" });
+      return home.seat("sam/laptop");
+    },
+  });
+  try {
+    const opened = await fetch(`${host.origin}/r`, { method: "POST" });
+    const response = await fetch(`${opened.headers.get("location")}/messages`, {
+      headers: { accept: "text/event-stream" },
+      signal: AbortSignal.timeout(2000),
+    });
+    const reader = response.body?.getReader();
+    let event = "";
+    while (!event.includes("data:")) event += new TextDecoder().decode((await reader?.read())?.value);
+    expect(event).toContain("Just in time");
+  } finally {
+    await host.stop();
+  }
+});
+
 test("a host with a key opens rooms only for its holders", async () => {
   const guarded = serve({ dir: mkdtempSync(join(tmpdir(), "rooms-")), port: 0, key: "host-key" });
   expect(await refusal(Room.create(guarded.origin, "sam/laptop"))).toBe(401);
