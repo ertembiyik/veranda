@@ -54,7 +54,6 @@ const ROWS = "SELECT seq, id, json FROM messages";
 const FOR = "EXISTS (SELECT 1 FROM recipients WHERE recipients.seq = messages.seq AND name IN (?, ?, ?))";
 const NEXT_FOR = "SELECT seq FROM (SELECT seq FROM recipients WHERE name = ? AND seq > ? ORDER BY seq LIMIT ?)";
 const LABELLED = "EXISTS (SELECT 1 FROM labels WHERE labels.id = messages.id AND key = ? AND value = ?)";
-const LABELLED_FROM_START = "messages.id IN (SELECT id FROM labels WHERE key = ? AND value = ?)";
 // INVARIANT: a task's phase, in the one place that reads it: finished, else held, else blocked by a need, else free.
 // INVARIANT: held comes first, so reopening something a task needed never takes it from whoever is working on it.
 const TASKS = `SELECT messages.seq AS seq, messages.json AS json, tasks.holder AS holder, tasks.until AS until,
@@ -741,10 +740,9 @@ export class Home {
   }
 
   #narrow(query: Pick<ReadQuery, "after" | "channel" | "labels">, where: string[], params: SqlValue[]): void {
-    // INVARIANT: from the start an index finds the few that match; from a cursor only what came after it is read (`+` keeps SQLite off the index).
-    const fromStart = query.after === undefined;
     if (query.channel?.endsWith("/")) {
-      const channel = fromStart ? "channel" : "+channel";
+      // INVARIANT: `+` keeps a list with a cursor off the channel index, which reads and sorts every match in the room.
+      const channel = query.after === undefined ? "channel" : "+channel";
       where.push(`${channel} >= ? AND ${channel} < ?`);
       params.push(query.channel, `${query.channel.slice(0, -1)}0`);
     } else if (query.channel !== undefined) {
@@ -752,7 +750,7 @@ export class Home {
       params.push(query.channel);
     }
     for (const [key, value] of query.labels ?? []) {
-      where.push(fromStart ? LABELLED_FROM_START : LABELLED);
+      where.push(LABELLED);
       params.push(key, value);
     }
   }
