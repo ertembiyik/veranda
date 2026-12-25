@@ -58,7 +58,7 @@ approval, and messages that reach your agent without it asking.
 
 The plugin adds the skill and three hooks. One shows the agent what arrived in your rooms when a session starts. One
 checks again before the agent stops, so a question that came in mid-turn is handled before it goes idle. One acts when
-you type `approve <code>`.
+you type `/veranda:approve <code>`, and only then: no hook reads your other messages.
 
 ```text
 /plugin install veranda --marketplace ertembiyik/veranda

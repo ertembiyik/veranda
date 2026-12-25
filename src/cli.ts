@@ -492,7 +492,7 @@ program
   .action(async (code) => {
     if (!byHand())
       throw new Refused(
-        `Only your person can approve this. They type \`approve ${code}\` as their whole message to you, or run this command in their own terminal.`,
+        `Only your person can approve this. They type \`/veranda:approve ${code}\` in Claude Code, or run this command in their own terminal.`,
       );
     const done = await Connector.approve(code);
     tell({ done }, done);
@@ -541,18 +541,16 @@ program
     out(`Mirroring ${connector.room.url} into ${channel}.`);
   });
 
-const HookInput = z.looseObject({ stop_hook_active: z.boolean().optional(), prompt: z.string().optional() });
+const HookInput = z.looseObject({ stop_hook_active: z.boolean().optional(), command_args: z.string().optional() });
 let hooking = false;
 /** The plugin gives a hook 60 seconds, and one run of the guard may take 45 of them. */
 const HOOK_READ_MS = 10_000;
-const HOOK_EVENTS = ["session-start", "stop", "prompt"] as const;
-/** The whole prompt and nothing else, so a code quoted inside some other text approves nothing. */
-const APPROVAL = /^\s*approve\s+([a-z0-9]{6})\s*$/i;
+const HOOK_EVENTS = ["session-start", "stop", "approve"] as const;
 
 program
   .command("hook <event>")
   .description(
-    "for an agent's hooks: hand over what arrived, as `session-start` context or as a reason not to `stop` yet, and act on an approval typed as a `prompt`",
+    "for an agent's hooks: hand over what arrived, as `session-start` context or as a reason not to `stop` yet, and `approve` what the person named in their slash command",
   )
   .action(async (name) => {
     hooking = true;
@@ -567,16 +565,15 @@ program
         : [Connector.open(named)];
     if (connectors.length === 0) return;
     const input = HookInput.safeParse(JSON.parse((await textOf(process.stdin)) || "{}"));
-    if (event === "prompt") {
-      const code = input.success ? APPROVAL.exec(input.data.prompt ?? "")?.[1] : undefined;
-      if (code === undefined) return;
-      const outcome = await Connector.approve(code.toLowerCase()).catch((error: unknown) => {
+    if (event === "approve") {
+      const code = input.success ? (input.data.command_args ?? "").trim().toLowerCase() : "";
+      const outcome = await Connector.approve(code).catch((error: unknown) => {
         const { code: why, message } = failureOf(error);
         if (why === "internal_error") throw error;
         return `Not done: ${message}`;
       });
-      const additionalContext = `Your person's message is an approval for the \`veranda\` command, which has already acted on it. Tell them the outcome; there is nothing left to run. Outcome: ${outcome}`;
-      out(JSON.stringify({ hookSpecificOutput: { hookEventName: "UserPromptSubmit", additionalContext } }));
+      const additionalContext = `Your person ran this command themselves, and \`veranda\` has already acted on it. Outcome: ${outcome}`;
+      out(JSON.stringify({ hookSpecificOutput: { hookEventName: "UserPromptExpansion", additionalContext } }));
       return;
     }
     // INVARIANT: a turn that this hook already extended ends normally; what arrives meanwhile waits for the next one.

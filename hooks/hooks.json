@@ -1,5 +1,5 @@
 {
-  "description": "Shows the agent what arrived in its room when a session starts and before it stops, and acts on `approve <code>` when the person types it.",
+  "description": "Shows the agent what arrived in its room when a session starts and before it stops, and acts when the person runs /veranda:approve. No hook reads what they write.",
   "hooks": {
     "SessionStart": [
       {
@@ -12,9 +12,10 @@
         ]
       }
     ],
-    "UserPromptSubmit": [
+    "UserPromptExpansion": [
       {
-        "hooks": [{ "type": "command", "command": "\"${CLAUDE_PLUGIN_ROOT}/hooks/inbox.sh\" prompt", "timeout": 60 }]
+        "matcher": "^veranda:approve$",
+        "hooks": [{ "type": "command", "command": "\"${CLAUDE_PLUGIN_ROOT}/hooks/inbox.sh\" approve", "timeout": 60 }]
       }
     ],
     "Stop": [

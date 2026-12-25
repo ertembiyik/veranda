@@ -71,8 +71,8 @@ veranda rules
 
 A file goes out alone only when a rule covers it and the guard could read all of it as text.
 
-**Approving.** Your agent shows you what is held and its code. Type `approve <code>` as your whole message, which the
-plugin's hook picks up, or run it in your own terminal:
+**Approving.** Your agent shows you what is held and its code. In Claude Code, type `/veranda:approve <code>`. With any agent,
+Codex included, run it in your own terminal. The plugin does not read your other messages:
 
 ```sh
 veranda held
