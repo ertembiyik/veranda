@@ -635,8 +635,9 @@ export class Home {
         where.push(FOR);
         params.push("*", query.to, person(query.to));
       }
-      // INVARIANT: an unfinished phase means an open task; without this every list reads every task ever finished.
-      if (!["all", "done", "failed"].includes(state)) where.push("tasks.state = 'open'");
+      // INVARIANT: an unfinished phase means an open task. `+` keeps a later page walking on from its cursor, not from every open task.
+      if (!["all", "done", "failed"].includes(state))
+        where.push(`${query.after === undefined ? "" : "+"}tasks.state = 'open'`);
       const phases =
         state === "all" ? "" : state === "open" ? "WHERE phase NOT IN ('done', 'failed')" : "WHERE phase = ?";
       const rows = this.#sql.all(
