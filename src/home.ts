@@ -144,6 +144,7 @@ export class Home {
     sql.run(
       "CREATE TABLE IF NOT EXISTS tasks(id TEXT PRIMARY KEY, state TEXT NOT NULL, holder TEXT, until INTEGER, result TEXT) WITHOUT ROWID",
     );
+    sql.run("CREATE INDEX IF NOT EXISTS tasks_state ON tasks(state)");
     sql.run(
       "CREATE TABLE IF NOT EXISTS files(id TEXT PRIMARY KEY, name TEXT NOT NULL, type TEXT NOT NULL, size INTEGER NOT NULL, by TEXT NOT NULL, at INTEGER NOT NULL) WITHOUT ROWID",
     );
@@ -634,6 +635,8 @@ export class Home {
         where.push(FOR);
         params.push("*", query.to, person(query.to));
       }
+      // INVARIANT: an unfinished phase means an open task; without this every list reads every task ever finished.
+      if (!["all", "done", "failed"].includes(state)) where.push("tasks.state = 'open'");
       const phases =
         state === "all" ? "" : state === "open" ? "WHERE phase NOT IN ('done', 'failed')" : "WHERE phase = ?";
       const rows = this.#sql.all(
