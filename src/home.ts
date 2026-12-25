@@ -743,9 +743,11 @@ export class Home {
     );
   }
 
-  #narrow(query: Pick<ReadQuery, "channel" | "labels">, where: string[], params: SqlValue[]): void {
+  #narrow(query: Pick<ReadQuery, "after" | "channel" | "labels">, where: string[], params: SqlValue[]): void {
     if (query.channel?.endsWith("/")) {
-      where.push("channel >= ? AND channel < ?");
+      // INVARIANT: `+` keeps a list with a cursor off the channel index, which reads and sorts every match in the room.
+      const channel = query.after === undefined ? "channel" : "+channel";
+      where.push(`${channel} >= ? AND ${channel} < ?`);
       params.push(query.channel, `${query.channel.slice(0, -1)}0`);
     } else if (query.channel !== undefined) {
       where.push("channel = ?");
