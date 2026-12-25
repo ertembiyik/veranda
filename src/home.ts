@@ -115,6 +115,8 @@ export interface StoredFile {
 export interface Page {
   messages: Stored[];
   cursor: string;
+  /** How much news the room had when this page was read, for `nextNews`. */
+  news: number;
 }
 
 const lower = (value: unknown): unknown => (typeof value === "string" ? value.toLowerCase() : value);
@@ -123,6 +125,7 @@ export class Home {
   readonly #sql: Sql;
   readonly #now: () => number;
   readonly #waiters = new Set<() => void>();
+  #news = 0;
   readonly #recent = new Map<string, number[]>();
   #opened = false;
 
@@ -359,7 +362,7 @@ export class Home {
       return ok({ removed });
     });
     // INVARIANT: whoever is waiting on this room asks again whether they are still in it.
-    if (outcome.ok) for (const wake of this.#waiters) wake();
+    if (outcome.ok) this.#wake();
     return outcome;
   }
 
@@ -494,7 +497,7 @@ export class Home {
 
   post(from: string, id: string, body: unknown): Outcome<{ created: boolean; message: Message }> {
     const outcome = this.#sql.transaction(() => this.#post(from, id, body));
-    if (outcome.ok && outcome.value.created) for (const wake of this.#waiters) wake();
+    if (outcome.ok && outcome.value.created) this.#wake();
     return outcome;
   }
 
@@ -786,12 +789,17 @@ export class Home {
     // INVARIANT: a short page has seen the whole list, so the next read starts after all of it, not after the last match.
     const reached = messages.length === PAGE ? messages.at(-1)?.seq : this.#top();
     after = Math.max(after, reached ?? 0);
-    return ok({ messages, cursor: `c${after.toString(36)}` });
+    return ok({ messages, cursor: `c${after.toString(36)}`, news: this.#news });
   }
 
-  /** Resolves on the next accepted message, or when the time runs out or the caller goes away. */
-  nextPost(ms: number, signal?: AbortSignal): Promise<void> {
-    if (signal?.aborted) return Promise.resolve();
+  #wake(): void {
+    this.#news += 1;
+    for (const wake of this.#waiters) wake();
+  }
+
+  /** Resolves once there is news since a page's `news`, or when the time runs out or the caller goes away. */
+  nextNews(since: number, ms: number, signal?: AbortSignal): Promise<void> {
+    if (signal?.aborted || this.#news !== since) return Promise.resolve();
     return new Promise((resolve) => {
       const done = (): void => {
         clearTimeout(timer);
