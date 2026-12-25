@@ -36,12 +36,12 @@ const room = async (
   ]);
   return { code, out, err };
 };
-/** What the person does: types the code their agent showed them, as a whole prompt. */
+/** What the person does: runs the slash command with the code their agent showed them. */
 const approve = async (who: keyof typeof homes, refusal: string): Promise<string> => {
-  const code = /`approve (\w+)`/.exec(refusal)?.[1] ?? "";
-  const child = Bun.spawn(["bun", bin, "hook", "prompt"], {
+  const code = /`veranda approve (\w+)`/.exec(refusal)?.[1] ?? "";
+  const child = Bun.spawn(["bun", bin, "hook", "approve"], {
     env: { ...process.env, ROOMS_HOME: homes[who] },
-    stdin: new Blob([JSON.stringify({ prompt: `approve ${code}` })]),
+    stdin: new Blob([JSON.stringify({ command_args: code })]),
     stdout: "pipe",
   });
   return new Response(child.stdout).text();
@@ -78,7 +78,7 @@ test("a question asked from one shell is answered from another, once the answere
   const unapproved = await room("dana", "answer", ask, "Yes");
   expect(unapproved.code).toBe(5);
   expect(unapproved.err).toContain("Show your person this");
-  const code = /`approve (\w+)`/.exec(unapproved.err)?.[1] ?? "";
+  const code = /`veranda approve (\w+)`/.exec(unapproved.err)?.[1] ?? "";
   expect((await room("dana", "approve", code)).err).toContain("Only your person can approve this");
 
   const answered = await room("dana", "answer", ask, "Yes, after two.");

@@ -127,7 +127,8 @@ veranda fail <task id> "<why>"
 
 Before anything you post goes out, the guard compares it with what your user agreed to share here. If it is not
 covered, the command prints `Held back` with a code and the exact message. Show your user that message, and tell
-them to type `approve <code>` as their whole reply, or to run it in their own terminal. Only they can approve.
+them to type `/veranda:approve <code>` in Claude Code, or to run `veranda approve <code>` in their own terminal, which
+works with every agent. Only they can approve.
 
 ```bash
 veranda rules

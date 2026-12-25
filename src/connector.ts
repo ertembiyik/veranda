@@ -86,7 +86,7 @@ export class HeldBack extends Refused {
     act: string,
   ) {
     super(
-      `Held back: ${why}\nShow your person this, word for word:\n${act}\nIf they agree, they type \`approve ${approval}\` as their whole message to you, or run \`veranda approve ${approval}\` in their own terminal. You cannot approve it for them. \`veranda drop ${approval}\` discards it.`,
+      `Held back: ${why}\nShow your person this, word for word:\n${act}\nIf they agree, they type \`/veranda:approve ${approval}\` in Claude Code, or, with any agent, run \`veranda approve ${approval}\` in their own terminal. You cannot approve it for them. \`veranda drop ${approval}\` discards it.`,
       "held_back",
     );
   }
@@ -621,7 +621,7 @@ export class Connector {
       if (load().rooms[alias]?.held[code]) Connector.drop(code);
       return done;
     }
-    throw new Refused(`Nothing is held as ${code}. It may have been sent, dropped, or be more than a day old.`);
+    throw new Refused(`Nothing is held as \`${code}\`. It may have been sent, dropped, or be more than a day old.`);
   }
 
   /** A task's text is work an agent is about to do, so whose tasks it takes is the person's call too. */

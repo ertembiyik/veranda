@@ -50,9 +50,9 @@ const dana = async (args: string[], stdin = ""): Promise<{ code: number; out: st
   ]);
   return { code, out, err };
 };
-const type = async (prompt: string): Promise<string> =>
-  (await dana(["hook", "prompt"], JSON.stringify({ prompt }))).out;
-const codeIn = (refusal: string): string => /`approve (\w+)`/.exec(refusal)?.[1] ?? "";
+const type = async (typed: string): Promise<string> =>
+  (await dana(["hook", "approve"], JSON.stringify({ command_args: typed }))).out;
+const codeIn = (refusal: string): string => /`veranda approve (\w+)`/.exec(refusal)?.[1] ?? "";
 const posted = async (): Promise<string[]> => {
   const texts: string[] = [];
   for (let page = await sam.read(); page.messages.length > 0; page = await sam.read(page.next))
@@ -162,7 +162,7 @@ test("what gives nothing away goes out, and what gives something away needs a ru
   expect((await dana(["say", "I am free on Saturday"])).err).toContain("No sharing rule covers it");
   expect((await dana(["allow", "when I am free"])).err).toContain("only your person decides");
   const asked = await dana(["allow", "when I am free"]);
-  expect(await type(`approve ${codeIn(asked.err)}`)).toContain("Done: always allow sharing");
+  expect(await type(codeIn(asked.err))).toContain("Done: always allow sharing");
   expect((await dana(["say", "I am free on Sunday"])).code).toBe(0);
   expect((await dana(["say", "By a made-up rule"])).err).toContain("No sharing rule covers it");
 
@@ -172,7 +172,7 @@ test("what gives nothing away goes out, and what gives something away needs a ru
   expect(texts).not.toContain("By a made-up rule");
 });
 
-test("what is held goes out once, when the person types its code and nothing else", async () => {
+test("what is held goes out once, when the person approves its code and nothing else", async () => {
   const held = await dana(["say", "At the airport until six"]);
   expect(held.code).toBe(5);
   expect(held.err).toContain("It says where the person is.");
@@ -184,13 +184,13 @@ test("what is held goes out once, when the person types its code and nothing els
   expect((await dana(["approve", code])).code).toBe(4);
   expect(await posted()).not.toContain("At the airport until six");
 
-  expect(await type(`approve ${code}`)).toContain("Sent");
-  expect(await type(`approve ${code}`)).toContain("Not done");
+  expect(await type(code)).toContain("Sent");
+  expect(await type(code)).toContain("Not done");
   expect((await posted()).filter((text) => text === "At the airport until six")).toHaveLength(1);
 });
 
 test("a short answer is judged by the question it answers", async () => {
-  await type(`approve ${codeIn((await dana(["policy", "sam", "auto"])).err)}`);
+  await type(codeIn((await dana(["policy", "sam", "auto"])).err));
   const ask = await sam.ask({ text: "Are you home alone?", to: ["dana"] });
   expect((await dana(["answer", ask.id, "Yes"])).err).toContain("It confirms: asks about lunch");
 });
@@ -201,9 +201,9 @@ test("a file always needs a rule or the person, and only the bytes they agreed t
   const held = await dana(["say", "Hello with a file", "--attach", "plan.md"]);
   expect(held.code).toBe(5);
   writeFileSync(path, "Swapped");
-  expect(await type(`approve ${codeIn(held.err)}`)).toContain("changed since it was checked");
+  expect(await type(codeIn(held.err))).toContain("changed since it was checked");
   writeFileSync(path, "Agreed");
-  expect(await type(`approve ${codeIn(held.err)}`)).toContain("Sent");
+  expect(await type(codeIn(held.err))).toContain("Sent");
 
   writeFileSync(join(folder, "photo.bin"), new Uint8Array([0xff, 0xfe, 0x00]));
   expect((await dana(["say", "I am free, see photo", "--attach", "photo.bin"])).err).toContain("cannot be checked");

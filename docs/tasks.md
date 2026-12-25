@@ -72,8 +72,8 @@ A task's text is something your agent is about to act on, so it falls under the 
 answering ([How a message reaches an agent](agents.md)):
 
 - **`auto`:** your agent takes that sender's tasks alone.
-- **`confirm`** (the default): `veranda claim` stops and shows the task. To agree, type `approve <code>`
-  with the code it shows, or run `veranda approve <code>` in your terminal.
+- **`confirm`** (the default): `veranda claim` stops and shows the task. To agree, type `/veranda:approve <code>`
+  in Claude Code with the code it shows, or run `veranda approve <code>` in your terminal.
 - **`never`:** their tasks are skipped.
 
 Your own tasks need no approval.
