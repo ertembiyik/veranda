@@ -48,7 +48,9 @@ export class RoomObject {
     const url = new URL(request.url);
     const id = url.pathname.split("/")[2] ?? "";
     // INVARIANT: a room that was never opened is not given storage just because someone asked for its URL.
-    const opened = this.#sql.exec("SELECT 1 FROM sqlite_master WHERE name = 'members'").toArray().length > 0;
+    const opened =
+      this.#home !== undefined ||
+      this.#sql.exec("SELECT 1 FROM sqlite_master WHERE name = 'members'").toArray().length > 0;
     if (!opened && !request.headers.has(OPENING)) return noSuchRoom();
     this.#home ??= new Home({
       run: (query, ...params) => void this.#sql.exec(query, ...params),
