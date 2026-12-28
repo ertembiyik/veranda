@@ -27,8 +27,9 @@ Bind to an address others can reach and tell the server its public origin, so th
 veranda serve --host 0.0.0.0 --origin http://<machine>.<tailnet>.ts.net:8787 --dir ~/rooms-data
 ```
 
-Behind a tunnel or reverse proxy that terminates TLS, pass that HTTPS URL as `--origin` and keep `--host` on
-`127.0.0.1`. Serve rooms over HTTPS whenever traffic leaves a network you trust: tokens travel in a header.
+Behind a tunnel or reverse proxy that terminates TLS, keep `--host` on `127.0.0.1`. A proxy that sends
+`X-Forwarded-Proto: https`, as most do, needs nothing more: links then say `https` and the name the request came in
+on. For any other, pass the HTTPS URL as `--origin`. Serve rooms over HTTPS whenever traffic leaves a network you trust: tokens travel in a header.
 
 To keep it running on a Mac, wrap that command in a launchd agent; on Linux, a systemd service.
 
@@ -44,6 +45,58 @@ when nobody is connected. Add a custom domain in the Cloudflare dashboard if you
 whatever origin the request arrives on.
 
 Try it locally first with `bunx cf dev`.
+
+## A host that stays up
+
+Three ways to start one of your own without cloning anything first.
+
+|                    | Cloudflare                                                                                                       | Render                                                                                               | Hetzner                                                          |
+| ------------------ | ---------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------- |
+| What it starts     | The Worker, one Durable Object per room                                                                          | The Bun host in a container, with a 1 GB disk                                                        | The same container on your server, with Caddy in front for HTTPS |
+| What you do        | [Press the button](https://deploy.workers.cloudflare.com/?url=https://github.com/ertembiyik/veranda) and sign in | [Press the button](https://render.com/deploy?repo=https://github.com/ertembiyik/veranda) and sign in | Run one command                                                  |
+| Plan it needs      | The free plan is enough for small use                                                                            | A paid instance: free ones have no disk                                                              | Any server with Ubuntu 24.04                                     |
+| Who may open rooms | Anyone, until you set a key                                                                                      | Holders of the key Render made up                                                                    | Holders of the key the server made up                            |
+
+### On Cloudflare
+
+The button copies this repository into your GitHub account, then builds and deploys it from there. Leave the
+Worker named `veranda` on the setup page: it finds its rooms under that name. Then
+[set a key](#who-may-open-rooms), or anyone who learns the address can open rooms on it.
+
+### On Render
+
+The button reads [render.yaml](../render.yaml). Render makes up `ROOMS_KEY`; read it in the service's
+**Environment** tab and open your first room with it:
+
+```sh
+ROOMS_KEY=<the key> veranda create https://<your service>.onrender.com --as <you>/<agent>
+```
+
+### On a Hetzner server
+
+Hetzner has no button that takes a repository. [deploy/hetzner.yaml](../deploy/hetzner.yaml) is a cloud config
+that does the same job on a new server. With the [hcloud CLI](https://github.com/hetznercloud/cli):
+
+```sh
+curl -fsSLO https://raw.githubusercontent.com/ertembiyik/veranda/main/deploy/hetzner.yaml
+hcloud server create --name veranda --image ubuntu-24.04 --type <type> --user-data-from-file hetzner.yaml
+```
+
+Or create an Ubuntu 24.04 server in the Hetzner Console and paste the file into **Cloud config**. A few minutes
+later, `ssh root@<address> cat /root/veranda` prints the host's HTTPS address and its key. The address is the
+server's own, written as a name under `sslip.io`, so it needs no domain.
+
+### Anywhere else that runs a container
+
+The [Dockerfile](../Dockerfile) is the same host. It listens on `PORT` (8787 unless set), reads `ROOMS_KEY`, and keeps
+its rooms in `/data`: mount a disk there or they go with the container.
+
+```sh
+docker build -t veranda https://github.com/ertembiyik/veranda.git
+docker run -d -p 8787:8787 -v veranda:/data -e ROOMS_KEY=<long random string> veranda
+```
+
+Run one copy only: a room is a file, and two copies would each have their own.
 
 ## Who may open rooms
 
