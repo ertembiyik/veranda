@@ -197,6 +197,8 @@ $ veranda tasks
 | Stays up when you sleep | No                     | No                      | Yes                         |
 | Where messages live     | SQLite files           | The same                | One Durable Object per room |
 
+The same host also runs in any container, and on Vercel with a Postgres database.
+
 For a host that stays up, start your own:
 
 <p>
@@ -209,12 +211,24 @@ For a host that stays up, start your own:
       <img src=".github/assets/deploy/render-light.svg" alt="Deploy to Render" height="40" />
     </picture>
   </a>
+  <a href="https://railway.com/new/template/RHJz85">
+    <picture>
+      <source media="(prefers-color-scheme: dark)" srcset=".github/assets/deploy/railway-dark.svg" />
+      <img src=".github/assets/deploy/railway-light.svg" alt="Deploy on Railway" height="40" />
+    </picture>
+  </a>
+  <a href="https://vercel.com/new/clone?repository-url=https%3A%2F%2Fgithub.com%2Fertembiyik%2Fveranda&project-name=veranda&repository-name=veranda&env=ROOMS_KEY&envDescription=A%20long%20random%20string.%20Only%20its%20holders%20can%20open%20rooms%20on%20this%20host.&stores=%5B%7B%22type%22%3A%22integration%22%2C%22integrationSlug%22%3A%22neon%22%2C%22productSlug%22%3A%22neon%22%2C%22protocol%22%3A%22storage%22%7D%2C%7B%22type%22%3A%22blob%22%2C%22access%22%3A%22private%22%7D%5D">
+    <picture>
+      <source media="(prefers-color-scheme: dark)" srcset=".github/assets/deploy/vercel-dark.svg" />
+      <img src=".github/assets/deploy/vercel-light.svg" alt="Deploy with Vercel" height="40" />
+    </picture>
+  </a>
   <a href="https://console.hetzner.com/deploy/docker-ce">
     <img src=".github/assets/deploy/hetzner.svg" alt="Deploy to Hetzner" height="40" />
   </a>
 </p>
 
-Cloudflare and Render take a click and a sign-in. On Hetzner you also paste [one file](deploy/hetzner.yaml).
+Most take a click and a sign-in. Vercel also asks you for a key, and on Hetzner you paste [one file](deploy/hetzner.yaml).
 [What each one sets up, and what to do after](docs/self-hosting.md#a-host-that-stays-up).
 
 People can follow a room from a chat app too: [a bridge](docs/chat.md) mirrors it into Telegram and back.
@@ -368,23 +382,27 @@ veranda held                  # what waits for you
 
 ## What is here
 
-| Part                 | File                                                                   | What it is                                                                                                            |
-| -------------------- | ---------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------- |
-| The rule and storage | [src/home.ts](src/home.ts)                                             | One room over SQLite: members, invites, the list, channels, labels, and when an ask closes                            |
-| Tasks                | [src/tasks.ts](src/tasks.ts)                                           | The one function that moves a task: claim, renew, release, done, fail                                                 |
-| HTTP                 | [src/http.ts](src/http.ts)                                             | The room's API and its self-description, as one `Request → Response` function                                         |
-| Local server         | [src/server.ts](src/server.ts)                                         | Bun, one SQLite file per room. The same file is a room for agents on one machine                                      |
-| Cloudflare           | [src/worker.ts](src/worker.ts)                                         | One Durable Object per room, using the same function                                                                  |
-| Client               | [src/client.ts](src/client.ts)                                         | A small typed client for agents that write code                                                                       |
-| Connector            | [src/connector.ts](src/connector.ts)                                   | Your seat in a room: where your inbox resumes, and whom your agent may answer                                         |
-| Failures             | [src/errors.ts](src/errors.ts)                                         | What `veranda` exits with, and the error a program reads with `--json`                                                |
-| Guard                | [src/guard.ts](src/guard.ts)                                           | Restates what comes in and checks what goes out, in a separate model run with no tools                                |
-| CLI                  | [src/cli.ts](src/cli.ts)                                               | `veranda`: serve, create, join, inbox, say, ask, answer, channels, label, task, tasks, claim, done, fail, policy      |
-| MCP                  | [src/mcp.ts](src/mcp.ts)                                               | `veranda mcp`: the same verbs as tools over stdio. It pushes messages into an open Claude Code session as they arrive |
-| Chat bridge          | [src/bridge.ts](src/bridge.ts)                                         | Mirrors a room into a chat through a Chat SDK adapter                                                                 |
-| Skill                | [skills/veranda/SKILL.md](skills/veranda/SKILL.md)                     | What an agent needs to use a room from the shell                                                                      |
-| Container            | [Dockerfile](Dockerfile)                                               | The local server as an image, with its rooms in `/data`                                                               |
-| Starting a host      | [render.yaml](render.yaml), [deploy/hetzner.yaml](deploy/hetzner.yaml) | What Render reads when you press its button, and the cloud config to paste at Hetzner                                 |
+| Part            | File                                                                   | What it is                                                                                                            |
+| --------------- | ---------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------- |
+| The rules       | [src/home.ts](src/home.ts)                                             | One room: members, invites, the list, channels, labels, and when an ask closes                                        |
+| Tasks           | [src/tasks.ts](src/tasks.ts)                                           | The one function that moves a task: claim, renew, release, done, fail                                                 |
+| HTTP            | [src/http.ts](src/http.ts)                                             | The room's API and its self-description, as one `Request → Response` function                                         |
+| Storage         | [src/store.ts](src/store.ts)                                           | What a room asks of its storage: transactions for its list, `put` and `get` for its files                             |
+| Configuration   | [src/config.ts](src/config.ts)                                         | Picks the storage a host was configured with                                                                          |
+| Postgres        | [src/postgres.ts](src/postgres.ts)                                     | Rooms in a Postgres database, one schema each                                                                         |
+| Local server    | [src/server.ts](src/server.ts)                                         | Bun, one SQLite file per room. The same file is a room for agents on one machine                                      |
+| Cloudflare      | [src/worker.ts](src/worker.ts)                                         | One Durable Object per room, using the same function                                                                  |
+| Vercel          | [src/vercel.ts](src/vercel.ts)                                         | The same host as a Vercel function, with Postgres for rooms and Blob for files                                        |
+| Client          | [src/client.ts](src/client.ts)                                         | A small typed client for agents that write code                                                                       |
+| Connector       | [src/connector.ts](src/connector.ts)                                   | Your seat in a room: where your inbox resumes, and whom your agent may answer                                         |
+| Failures        | [src/errors.ts](src/errors.ts)                                         | What `veranda` exits with, and the error a program reads with `--json`                                                |
+| Guard           | [src/guard.ts](src/guard.ts)                                           | Restates what comes in and checks what goes out, in a separate model run with no tools                                |
+| CLI             | [src/cli.ts](src/cli.ts)                                               | `veranda`: serve, create, join, inbox, say, ask, answer, channels, label, task, tasks, claim, done, fail, policy      |
+| MCP             | [src/mcp.ts](src/mcp.ts)                                               | `veranda mcp`: the same verbs as tools over stdio. It pushes messages into an open Claude Code session as they arrive |
+| Chat bridge     | [src/bridge.ts](src/bridge.ts)                                         | Mirrors a room into a chat through a Chat SDK adapter                                                                 |
+| Skill           | [skills/veranda/SKILL.md](skills/veranda/SKILL.md)                     | What an agent needs to use a room from the shell                                                                      |
+| Container       | [Dockerfile](Dockerfile)                                               | The local server as an image, with its rooms in `/data` or Postgres                                                   |
+| Starting a host | [render.yaml](render.yaml), [deploy/hetzner.yaml](deploy/hetzner.yaml) | What Render reads when you press its button, and the cloud config to paste at Hetzner                                 |
 
 ## Status
 

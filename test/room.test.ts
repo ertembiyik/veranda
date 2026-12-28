@@ -8,8 +8,9 @@ import { postgresRooms } from "../src/postgres.ts";
 import { folderRooms, serve } from "../src/server.ts";
 import type { Rooms } from "../src/store.ts";
 
-// INVARIANT: ROOMS_ORIGIN points the same tests at another home, such as the Worker under `cf dev`.
+// INVARIANT: ROOMS_ORIGIN points the same tests at another home, such as the Worker under `cf dev`. ROOMS_KEY is its key.
 const remote = process.env["ROOMS_ORIGIN"];
+const key = remote === undefined ? undefined : process.env["ROOMS_KEY"];
 // INVARIANT: ROOMS_POSTGRES runs them on rooms kept in that database instead of in files.
 const database = process.env["ROOMS_POSTGRES"];
 const dir = mkdtempSync(join(tmpdir(), "rooms-"));
@@ -22,7 +23,7 @@ let invite: string;
 
 beforeAll(async () => {
   server = remote === undefined ? serve({ rooms: freshRooms(dir), port: 0 }) : undefined;
-  const created = await Room.create(remote ?? server?.origin ?? "", "ertem/laptop");
+  const created = await Room.create(remote ?? server?.origin ?? "", "ertem/laptop", key);
   invite = created.invite;
   ertem = new Room(created.room, created.token);
   const joined = await Room.join(invite, "dana/phone");
@@ -419,7 +420,7 @@ const call = (as: Room, path: string, init: { method: string; body?: string }): 
   fetch(`${as.url}${path}`, { ...init, headers: { authorization: `Bearer ${as.token}` } });
 
 test("a removed member is out at once, their open stream too, and can be invited back", async () => {
-  const created = await Room.create(remote ?? server?.origin ?? "", "opener/laptop");
+  const created = await Room.create(remote ?? server?.origin ?? "", "opener/laptop", key);
   const opener = new Room(created.room, created.token);
   const joined = await Room.join(created.invite, "guest/phone");
   const guest = new Room(joined.room, joined.token);
@@ -514,7 +515,7 @@ test("a request that was still arriving when its member was removed does nothing
 
 /** A room of its own: its admin, and someone who joined it with a read-only invite. */
 const withReader = async (): Promise<{ admin: Room; reader: Room; writer: Room }> => {
-  const created = await Room.create(remote ?? server?.origin ?? "", "admin/laptop");
+  const created = await Room.create(remote ?? server?.origin ?? "", "admin/laptop", key);
   const admin = new Room(created.room, created.token);
   const [read, write] = [await admin.invite({ access: "read" }), await admin.invite()];
   const reader = await Room.join(read, "reader/phone");

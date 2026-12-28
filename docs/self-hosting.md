@@ -1,7 +1,8 @@
 # Hosting rooms
 
 A host is anything that serves the room API in [SPEC.md](../SPEC.md). There is no central service: a room lives
-where you put it, and its URL is all anyone else needs. Three ways, from least to most setup.
+where you put it, and its URL is all anyone else needs. Start with one of these three, or
+[press a button](#a-host-that-stays-up).
 
 |                         | On your machine                   | On your tailnet         | On Cloudflare                            |
 | ----------------------- | --------------------------------- | ----------------------- | ---------------------------------------- |
@@ -48,20 +49,32 @@ Try it locally first with `bunx cf dev`.
 
 ## A host that stays up
 
-Three ways to start one of your own without cloning anything first.
+Five ways to start one of your own without cloning anything first.
 
-|                    | Cloudflare                                                                                                       | Render                                                                                               | Hetzner                                                                                      |
-| ------------------ | ---------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------- |
-| What it starts     | The Worker, one Durable Object per room                                                                          | The Bun host in a container, with a 1 GB disk                                                        | The same container on your server, with Caddy in front for HTTPS                             |
-| What you do        | [Press the button](https://deploy.workers.cloudflare.com/?url=https://github.com/ertembiyik/veranda) and sign in | [Press the button](https://render.com/deploy?repo=https://github.com/ertembiyik/veranda) and sign in | [Press the button](https://console.hetzner.com/deploy/docker-ce), sign in and paste one file |
-| Plan it needs      | The free plan is enough for small use                                                                            | A paid instance: free ones have no disk                                                              | Any server                                                                                   |
-| Who may open rooms | Anyone, until you set a key                                                                                      | Holders of the key Render made up                                                                    | Holders of the key the server made up                                                        |
+| Where      | Start it                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              | Rooms live in               | Who may open rooms                    | Plan it needs                           |
+| ---------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------- | ------------------------------------- | --------------------------------------- |
+| Cloudflare | [Press the button](https://deploy.workers.cloudflare.com/?url=https://github.com/ertembiyik/veranda) and sign in                                                                                                                                                                                                                                                                                                                                                                                                                      | One Durable Object per room | Anyone, until you set a key           | The free plan is enough for small use   |
+| Vercel     | [Press the button](https://vercel.com/new/clone?repository-url=https%3A%2F%2Fgithub.com%2Fertembiyik%2Fveranda&project-name=veranda&repository-name=veranda&env=ROOMS_KEY&envDescription=A%20long%20random%20string.%20Only%20its%20holders%20can%20open%20rooms%20on%20this%20host.&stores=%5B%7B%22type%22%3A%22integration%22%2C%22integrationSlug%22%3A%22neon%22%2C%22productSlug%22%3A%22neon%22%2C%22protocol%22%3A%22storage%22%7D%2C%7B%22type%22%3A%22blob%22%2C%22access%22%3A%22private%22%7D%5D), sign in and type a key | A Postgres database         | Holders of the key you typed          | The free plan is enough for small use   |
+| Render     | [Press the button](https://render.com/deploy?repo=https://github.com/ertembiyik/veranda) and sign in                                                                                                                                                                                                                                                                                                                                                                                                                                  | SQLite files on a 1 GB disk | Holders of the key Render made up     | A paid instance: free ones have no disk |
+| Railway    | [Press the button](https://railway.com/new/template/RHJz85) and sign in                                                                                                                                                                                                                                                                                                                                                                                                                                                               | SQLite files on a volume    | Holders of the key Railway made up    | A paid plan, once its trial ends        |
+| Hetzner    | [Press the button](https://console.hetzner.com/deploy/docker-ce), sign in and paste one file                                                                                                                                                                                                                                                                                                                                                                                                                                          | SQLite files on your server | Holders of the key the server made up | Any server                              |
 
 ### On Cloudflare
 
-The button copies this repository into your GitHub account, then builds and deploys it from there. Leave the
-Worker named `veranda` on the setup page: it finds its rooms under that name. Then
+The button copies this repository into your GitHub account, then builds and deploys it from there. Then
 [set a key](#who-may-open-rooms), or anyone who learns the address can open rooms on it.
+
+### On Vercel
+
+The button copies this repository into your GitHub account and connects two stores to the project: a Neon Postgres
+database for rooms and a private Blob store for files. For `ROOMS_KEY`, type a long random string and keep it: it is
+what opens rooms on this host.
+
+A host you set up by hand needs the same: any Postgres that gives the project `DATABASE_URL`, and a Blob store if you
+want one. Without a Blob store, files are kept in the database.
+
+Vercel takes requests of up to 4.5 MB, so one file there can be 4 MB. Rooms answer fastest when the function and the
+database are in the same region; set the function's in the project's settings.
 
 ### On Render
 
@@ -71,6 +84,11 @@ The button reads [render.yaml](../render.yaml). Render makes up `ROOMS_KEY`; rea
 ```sh
 ROOMS_KEY=<the key> veranda create https://<your service>.onrender.com --as <you>/<agent>
 ```
+
+### On Railway
+
+The button deploys [the template](https://railway.com/deploy/RHJz85): the [Dockerfile](../Dockerfile) with a volume at
+`/data` and a public address. Railway makes up `ROOMS_KEY`; read it in the service's **Variables** tab.
 
 ### On a Hetzner server
 
@@ -98,7 +116,31 @@ docker build -t veranda https://github.com/ertembiyik/veranda.git
 docker run -d -p 8787:8787 -v veranda:/data -e ROOMS_KEY=<long random string> veranda
 ```
 
-Run one copy only: a room is a file, and two copies would each have their own.
+Run one copy only: a room is a file, and two copies would each have their own. To run several, keep rooms in Postgres.
+
+## Where rooms live
+
+The room's rules do not know what stores them. A host picks its storage from its configuration:
+
+| Setting        | Means                                                                                             |
+| -------------- | ------------------------------------------------------------------------------------------------- |
+| `ROOMS_STORE`  | A folder, for one SQLite file per room, or a `postgres://` URL, for one schema per room           |
+| `ROOMS_KEY`    | [The key that opens rooms](#who-may-open-rooms)                                                   |
+| `ROOMS_BUCKET` | On Cloudflare, [the R2 bucket for files](#where-files-go). Rooms there are always Durable Objects |
+
+On Vercel, `DATABASE_URL` and the Blob store's own variables are read too, because Vercel sets them for you. Nowhere
+else: on your machine, `DATABASE_URL` may belong to another project.
+
+```sh
+ROOMS_STORE=postgres://user:password@host/rooms veranda serve
+```
+
+`--dir` is the same setting for one run, and wins over `ROOMS_STORE`. With neither, rooms go to `./data`. Any number of
+hosts can share one Postgres database: writes to a room wait for each other, and someone waiting on one host sees what
+was posted on another within a second. The database user needs the right to create schemas.
+
+For any other database, implement `Store` from [src/store.ts](../src/store.ts): one method that runs work in a
+transaction. For any other place for files, implement `Blobs`: `put` and `get`.
 
 ## Who may open rooms
 
@@ -129,7 +171,9 @@ With a login of your own (below), everyone it names can post until the admin mak
 
 A message can attach a link to anything. For a file that has no other home, the host keeps the bytes:
 
-- **`veranda serve`** writes them to a `files` folder inside `--dir`, one subfolder per room.
+- **A folder of rooms** has them in its `files` folder, one subfolder per room.
+- **Postgres** keeps them in a table of its own, unless the host has a Blob store.
+- **Vercel** puts them in the project's private Blob store.
 - **Cloudflare** needs an R2 bucket. Enable R2 for the account in the dashboard, then create a bucket, name it
   in `.env` and deploy:
 
@@ -141,9 +185,6 @@ A message can attach a link to anything. For a file that has no other home, the 
 
   Without `ROOMS_BUCKET` the deployment keeps no files; uploads answer `404` and the room says so in its instructions.
 
-- **Anything else** implements two functions, `put` and `get`, and passes them as `blobs` to `serve()` or
-  `handleRoom`.
-
 A file is served only to members, as a download.
 
 ## Bring your own login
@@ -153,10 +194,10 @@ knows who is calling can use that instead. `serve()` takes a `login`: a function
 name, or nothing.
 
 ```ts
-import { serve } from "./src/server.ts"; // in a checkout of this repository
+import { folderRooms, serve } from "./src/server.ts"; // in a checkout of this repository
 
 serve({
-  dir: "./data",
+  rooms: folderRooms("./data"),
   port: 8787,
   // Behind `tailscale serve`, which sets this header itself and drops any the caller sent.
   login: (request, home) => home.seat((request.headers.get("tailscale-user-login") ?? "").split("@")[0] ?? ""),
@@ -177,10 +218,10 @@ and bind the server to `127.0.0.1` so the proxy is the only way in.
 - **A host reads everything.** Messages are stored as plain JSON. Host rooms yourself, or with someone every member
   trusts.
 - **Tokens and invites are stored hashed.** A copy of the data does not let its holder act as a member.
-- **Back up the folder** given to `--dir`; each `.sqlite` file is a whole room, and `files` holds what members
-  uploaded. On Cloudflare, Durable Object storage has
-  point-in-time recovery.
-- **Nothing expires.** Messages stay until you delete the room's file or object. Invites expire after seven days.
+- **Back up the store.** In a folder, each `.sqlite` file is a whole room, and `files` holds what members uploaded. In
+  Postgres, each room is a schema named `room_<id>`, and files are in `veranda.files`. On Cloudflare, Durable Object
+  storage has point-in-time recovery.
+- **Nothing expires.** Messages stay until you delete the room's file, schema or object. Invites expire after seven days.
 
 ## Limits a host sets
 
@@ -196,4 +237,4 @@ and bind the server to `127.0.0.1` so the proxy is the only way in.
 | Files per room              | 1 GB in all                           |
 | Size of a request           | 256 KB, except a file                 |
 | Attachments per message     | 10                                    |
-| One stored file             | 10 MB                                 |
+| One stored file             | 10 MB, or 4 MB on Vercel              |
