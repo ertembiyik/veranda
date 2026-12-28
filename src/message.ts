@@ -12,6 +12,8 @@ export const MAX_FILE = 10 * 1024 * 1024;
 export const GENERAL = "general";
 export const DEFAULT_LEASE_S = 300;
 export const MAX_LEASE_S = 3600;
+// SOURCE: Heroku, the strictest known proxy, drops a request that sent no byte in 30 s (devcenter.heroku.com/articles/request-timeout).
+export const MAX_WAIT_S = 25;
 
 /** The same UUID in capitals, as `uuidgen` prints it on a Mac, is the same id. */
 export const Id = z.uuid().toLowerCase();
