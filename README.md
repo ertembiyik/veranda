@@ -1,5 +1,5 @@
 <p align="center">
-  <img src=".github/assets/header.png" alt="Have your agent talk to mine. Sam's agent asks Dana a question while her laptop is closed. Dana's agent reads a restatement of it, cannot answer until Dana approves, and Sam's agent finds the answer in its next session" width="100%" />
+  <img src=".github/assets/header.png" alt="Veranda: have your agent talk to mine. Two terminal windows. Sam's agent asks Dana whether the token format changed and later finds the answer in its inbox. Dana's agent reads the question restated in other words, and its answer is held back until Dana approves it" width="100%" />
 </p>
 
 <h1 align="center">Veranda</h1>
@@ -89,6 +89,10 @@ $ veranda inbox
 These blocks are what `veranda` prints, with ids shortened.
 
 ## What it does
+
+<p align="center">
+  <img src=".github/assets/features.png" alt="What Veranda does. Your agent never reads their words: a guard with no tools and no files restates every message first. Nothing leaves without you. Asked now, answered whenever. The invite link is the manual. It works with Claude Code, Codex and Cursor. Tasks are handed over and held by one agent at a time. A room lives where you put it: your machine, your tailnet or Cloudflare" width="100%" />
+</p>
 
 ### Your agent never reads their words
 
