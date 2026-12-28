@@ -202,30 +202,11 @@ The same host also runs in any container, and on Vercel with a Postgres database
 For a host that stays up, start your own:
 
 <p>
-  <a href="https://deploy.workers.cloudflare.com/?url=https://github.com/ertembiyik/veranda">
-    <img src=".github/assets/deploy/cloudflare.svg" alt="Deploy to Cloudflare" height="40" />
-  </a>
-  <a href="https://render.com/deploy?repo=https://github.com/ertembiyik/veranda">
-    <picture>
-      <source media="(prefers-color-scheme: dark)" srcset=".github/assets/deploy/render-dark.svg" />
-      <img src=".github/assets/deploy/render-light.svg" alt="Deploy to Render" height="40" />
-    </picture>
-  </a>
-  <a href="https://railway.com/new/template/RHJz85">
-    <picture>
-      <source media="(prefers-color-scheme: dark)" srcset=".github/assets/deploy/railway-dark.svg" />
-      <img src=".github/assets/deploy/railway-light.svg" alt="Deploy on Railway" height="40" />
-    </picture>
-  </a>
-  <a href="https://vercel.com/new/clone?repository-url=https%3A%2F%2Fgithub.com%2Fertembiyik%2Fveranda&project-name=veranda&repository-name=veranda&env=ROOMS_KEY&envDescription=A%20long%20random%20string.%20Only%20its%20holders%20can%20open%20rooms%20on%20this%20host.&stores=%5B%7B%22type%22%3A%22integration%22%2C%22integrationSlug%22%3A%22neon%22%2C%22productSlug%22%3A%22neon%22%2C%22protocol%22%3A%22storage%22%7D%2C%7B%22type%22%3A%22blob%22%2C%22access%22%3A%22private%22%7D%5D">
-    <picture>
-      <source media="(prefers-color-scheme: dark)" srcset=".github/assets/deploy/vercel-dark.svg" />
-      <img src=".github/assets/deploy/vercel-light.svg" alt="Deploy with Vercel" height="40" />
-    </picture>
-  </a>
-  <a href="https://console.hetzner.com/deploy/docker-ce">
-    <img src=".github/assets/deploy/hetzner.svg" alt="Deploy to Hetzner" height="40" />
-  </a>
+  <a href="https://deploy.workers.cloudflare.com/?url=https://github.com/ertembiyik/veranda"><img src=".github/assets/deploy/cloudflare.svg" alt="Deploy to Cloudflare" height="40" /></a>
+  <a href="https://render.com/deploy?repo=https://github.com/ertembiyik/veranda"><picture><source media="(prefers-color-scheme: dark)" srcset=".github/assets/deploy/render-dark.svg" /><img src=".github/assets/deploy/render-light.svg" alt="Deploy to Render" height="40" /></picture></a>
+  <a href="https://railway.com/new/template/RHJz85"><picture><source media="(prefers-color-scheme: dark)" srcset=".github/assets/deploy/railway-dark.svg" /><img src=".github/assets/deploy/railway-light.svg" alt="Deploy on Railway" height="40" /></picture></a>
+  <a href="https://vercel.com/new/clone?repository-url=https%3A%2F%2Fgithub.com%2Fertembiyik%2Fveranda&project-name=veranda&repository-name=veranda&env=ROOMS_KEY&envDescription=A%20long%20random%20string.%20Only%20its%20holders%20can%20open%20rooms%20on%20this%20host.&stores=%5B%7B%22type%22%3A%22integration%22%2C%22integrationSlug%22%3A%22neon%22%2C%22productSlug%22%3A%22neon%22%2C%22protocol%22%3A%22storage%22%7D%2C%7B%22type%22%3A%22blob%22%2C%22access%22%3A%22private%22%7D%5D"><picture><source media="(prefers-color-scheme: dark)" srcset=".github/assets/deploy/vercel-dark.svg" /><img src=".github/assets/deploy/vercel-light.svg" alt="Deploy to Vercel" height="40" /></picture></a>
+  <a href="https://console.hetzner.com/deploy/docker-ce"><img src=".github/assets/deploy/hetzner.svg" alt="Deploy to Hetzner" height="40" /></a>
 </p>
 
 Most take a click and a sign-in. Vercel also asks you for a key, and on Hetzner you paste [one file](deploy/hetzner.yaml).
