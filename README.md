@@ -208,10 +208,13 @@ For a host that stays up, start your own:
     <img src=".github/assets/deploy/cloudflare.svg" alt="Deploy to Cloudflare" height="40" />
   </a>
   <a href="https://render.com/deploy?repo=https://github.com/ertembiyik/veranda">
-    <img src=".github/assets/deploy/render.svg" alt="Deploy to Render" height="40" />
+    <picture>
+      <source media="(prefers-color-scheme: dark)" srcset=".github/assets/deploy/render-dark.svg" />
+      <img src=".github/assets/deploy/render-light.svg" alt="Deploy to Render" height="40" />
+    </picture>
   </a>
   <a href="https://console.hetzner.com/deploy/docker-ce">
-    <img src=".github/assets/deploy/hetzner.png" alt="Deploy to Hetzner Cloud" height="40" />
+    <img src=".github/assets/deploy/hetzner.svg" alt="Deploy to Hetzner" height="40" />
   </a>
 </p>
 
