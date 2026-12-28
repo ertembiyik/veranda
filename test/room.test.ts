@@ -4,18 +4,24 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { z } from "zod";
 import { Room, RoomError } from "../src/client.ts";
-import { serve } from "../src/server.ts";
+import { postgresRooms } from "../src/postgres.ts";
+import { folderRooms, serve } from "../src/server.ts";
+import type { Rooms } from "../src/store.ts";
 
 // INVARIANT: ROOMS_ORIGIN points the same tests at another home, such as the Worker under `cf dev`.
 const remote = process.env["ROOMS_ORIGIN"];
+// INVARIANT: ROOMS_POSTGRES runs them on rooms kept in that database instead of in files.
+const database = process.env["ROOMS_POSTGRES"];
 const dir = mkdtempSync(join(tmpdir(), "rooms-"));
+const freshRooms = (folder = mkdtempSync(join(tmpdir(), "rooms-"))): Rooms =>
+  database === undefined ? folderRooms(folder) : postgresRooms(database);
 let server: ReturnType<typeof serve> | undefined;
 let ertem: Room;
 let dana: Room;
 let invite: string;
 
 beforeAll(async () => {
-  server = remote === undefined ? serve({ dir, port: 0 }) : undefined;
+  server = remote === undefined ? serve({ rooms: freshRooms(dir), port: 0 }) : undefined;
   const created = await Room.create(remote ?? server?.origin ?? "", "ertem/laptop");
   invite = created.invite;
   ertem = new Room(created.room, created.token);
@@ -134,12 +140,12 @@ test("a stream delivers messages as they arrive and resumes after the last one s
 test("a message posted while a stream is about to wait arrives at once", async () => {
   let checks = 0;
   const host = serve({
-    dir: mkdtempSync(join(tmpdir(), "rooms-")),
+    rooms: freshRooms(),
     port: 0,
-    login: (request, home) => {
+    login: async (request, home) => {
       // INVARIANT: the first check admits the stream and reads the list; the second comes just before it waits.
       if (request.headers.get("accept") === "text/event-stream" && (checks += 1) === 2)
-        home.post("sam/laptop", crypto.randomUUID(), { kind: "say", text: "Just in time" });
+        await home.post("sam/laptop", crypto.randomUUID(), { kind: "say", text: "Just in time" });
       return home.seat("sam/laptop");
     },
   });
@@ -158,8 +164,38 @@ test("a message posted while a stream is about to wait arrives at once", async (
   }
 });
 
+test.skipIf(database === undefined)("two hosts on one database are one host to everyone in a room", async () => {
+  const [here, there] = [serve({ rooms: freshRooms(), port: 0 }), serve({ rooms: freshRooms(), port: 0 })];
+  try {
+    const created = await Room.create(here.origin, "sam/laptop");
+    const joined = await Room.join(created.invite.replace(here.origin, there.origin), "dana/phone");
+    const sam = new Room(created.room, created.token);
+    const faraway = new Room(created.room.replace(here.origin, there.origin), joined.token);
+
+    const caughtUp = await faraway.read();
+    const waiting = faraway.read(caughtUp.next, { wait: 10 });
+    await Bun.sleep(300);
+    const asked = Date.now();
+    await sam.say({ text: "From the other host" });
+    expect((await waiting).messages.map((message) => message.text)).toEqual(["From the other host"]);
+    expect(Date.now() - asked).toBeLessThan(3000);
+
+    // INVARIANT: every reader sees one order, so nobody's cursor can pass a message that lands late.
+    await Promise.all(Array.from({ length: 40 }, (_, at) => (at % 2 ? sam : faraway).say({ text: `Together ${at}` })));
+    const list = async (room: Room): Promise<string[]> => (await room.read()).messages.map((message) => message.id);
+    expect(await list(sam)).toEqual(await list(faraway));
+
+    const task = await sam.task({ text: "Only once" });
+    const claims = await Promise.all([sam, faraway, sam, faraway].map((room) => refusal(room.claim(task.id))));
+    const winners = new Set(claims.flatMap((status, at) => (status === 0 ? [at % 2] : [])));
+    expect(winners.size).toBe(1);
+  } finally {
+    await Promise.all([here.stop(), there.stop()]);
+  }
+});
+
 test("a host with a key opens rooms only for its holders", async () => {
-  const guarded = serve({ dir: mkdtempSync(join(tmpdir(), "rooms-")), port: 0, key: "host-key" });
+  const guarded = serve({ rooms: freshRooms(), port: 0, key: "host-key" });
   expect(await refusal(Room.create(guarded.origin, "sam/laptop"))).toBe(401);
   expect((await Room.create(guarded.origin, "sam/laptop", "host-key")).from).toBe("sam/laptop");
   await guarded.stop();
@@ -278,7 +314,7 @@ test("a lease that runs out frees the task, its owner can cancel and reopen it, 
 
 test.skipIf(remote !== undefined)("a host can bring its own login in place of the room's tokens", async () => {
   const host = serve({
-    dir: mkdtempSync(join(tmpdir(), "rooms-")),
+    rooms: freshRooms(),
     port: 0,
     login: (request, home) => home.seat(request.headers.get("x-verified-user") ?? ""),
   });

@@ -7,7 +7,7 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 import { z } from "zod";
 import { Room } from "../src/client.ts";
-import { fileHome, serve } from "../src/server.ts";
+import { fileHome, folderRooms, serve } from "../src/server.ts";
 
 delete process.env["VERANDA_ROOM"];
 const bin = join(import.meta.dir, "../src/bin.ts");
@@ -55,7 +55,7 @@ const idIn = (line: string): string => /\[\w+ ([0-9a-f-]{36})/.exec(line)?.[1] ?
 beforeAll(async () => {
   // SAFETY: without this the tests would call whichever agent is installed here.
   for (const home of Object.values(homes)) writeFileSync(join(home, "state.json"), '{"guard":"off"}');
-  server = serve({ dir: data, port: 0 });
+  server = serve({ rooms: folderRooms(data), port: 0 });
   const created = await room("sam", "create", server.origin, "--as", "sam/laptop");
   const invite = /Invite link \(works once\): (\S+)/.exec(created.out)?.[1] ?? "";
   expect((await room("dana", "join", invite, "--as", "dana/phone")).out).toContain("Joined");
@@ -147,30 +147,30 @@ test("a machine that has joined no room has a silent hook", async () => {
   expect(await child.exited).toBe(0);
 });
 
-test("a room in one SQLite file is shared by everything that opens the file", () => {
+test("a room in one SQLite file is shared by everything that opens the file", async () => {
   const path = join(mkdtempSync(join(tmpdir(), "rooms-file-")), "room.sqlite");
-  const first = fileHome(path);
-  const opened = first.open("sam/laptop");
+  const first = await fileHome(path);
+  const opened = await first.open("sam/laptop");
   expect(opened.ok).toBe(true);
   const id = crypto.randomUUID();
-  expect(first.post("sam/laptop", id, { kind: "say", text: "On disk" }).ok).toBe(true);
-  const page = fileHome(path).read();
+  expect((await first.post("sam/laptop", id, { kind: "say", text: "On disk" })).ok).toBe(true);
+  const page = await (await fileHome(path)).read();
   expect(page.ok && page.value.messages.map((message) => message.json)).toEqual([expect.stringContaining("On disk")]);
 });
 
-test("a message with deeply nested extra fields is stored, addressed and survives reopening the file", () => {
+test("a message with deeply nested extra fields is stored, addressed and survives reopening the file", async () => {
   const path = join(mkdtempSync(join(tmpdir(), "rooms-deep-")), "room.sqlite");
-  const first = fileHome(path);
-  first.open("sam/laptop");
+  const first = await fileHome(path);
+  await first.open("sam/laptop");
   const deep = JSON.parse(`${"[".repeat(1100)}${"]".repeat(1100)}`);
-  const posted = first.post("sam/laptop", crypto.randomUUID(), {
+  const posted = await first.post("sam/laptop", crypto.randomUUID(), {
     kind: "say",
     to: ["dana", "dana"],
     text: "Deep",
     deep,
   });
   expect(posted.ok).toBe(true);
-  const page = fileHome(path).read({ to: "dana/phone" });
+  const page = await (await fileHome(path)).read({ to: "dana/phone" });
   expect(page.ok && page.value.messages).toHaveLength(1);
 });
 
@@ -238,7 +238,7 @@ test("nothing leaves the machine for a refused answer, and only files from the w
   expect(stored()).toBe(before);
 });
 
-test("a room file from before channels and tasks opens, keeps its messages and takes new ones", () => {
+test("a room file from before channels and tasks opens, keeps its messages and takes new ones", async () => {
   const path = join(mkdtempSync(join(tmpdir(), "rooms-old-")), "room.sqlite");
   const old = new Database(path);
   old.run(
@@ -257,13 +257,13 @@ test("a room file from before channels and tasks opens, keeps its messages and t
   ]);
   old.close();
 
-  const home = fileHome(path);
-  const inbox = home.read({ to: "dana/phone", channel: "general" });
+  const home = await fileHome(path);
+  const inbox = await home.read({ to: "dana/phone", channel: "general" });
   expect(inbox.ok && inbox.value.messages.map((message) => message.id)).toEqual([id, odd]);
-  expect(home.get(odd)?.text).toBe("Odd");
-  const reply = home.post("sam/laptop", crypto.randomUUID(), { kind: "say", re: id, text: "Still here" });
+  expect((await home.get(odd))?.text).toBe("Odd");
+  const reply = await home.post("sam/laptop", crypto.randomUUID(), { kind: "say", re: id, text: "Still here" });
   expect(reply.ok && reply.value.message.channel).toBe("general");
-  expect(home.post("sam/laptop", crypto.randomUUID(), { kind: "task", text: "New work" }).ok).toBe(true);
+  expect((await home.post("sam/laptop", crypto.randomUUID(), { kind: "task", text: "New work" })).ok).toBe(true);
 });
 
 test("joining a second room does not overwrite the first one's saved token", async () => {
@@ -283,7 +283,7 @@ test("a link that is not an invite is refused in words", async () => {
 });
 
 test("the hook brings news from every room, and an unreachable one costs the others nothing", async () => {
-  const other = serve({ dir: mkdtempSync(join(tmpdir(), "rooms-")), port: 0 });
+  const other = serve({ rooms: folderRooms(mkdtempSync(join(tmpdir(), "rooms-"))), port: 0 });
   const created = await Room.create(other.origin, "sam/laptop");
   await room("dana", "join", created.invite, "--as", "dana/phone", "--alias", "second");
   await room("dana", "use", "default");
@@ -371,7 +371,7 @@ test("letting a sender do more always needs the person, also from never to confi
 
 test("the MCP server starts while the host is away and follows the room once it is back", async () => {
   const dir = mkdtempSync(join(tmpdir(), "rooms-"));
-  const first = serve({ dir, port: 0 });
+  const first = serve({ rooms: folderRooms(dir), port: 0 });
   const port = Number(new URL(first.origin).port);
   const created = await Room.create(first.origin, "sam/laptop");
   await room("dana", "join", created.invite, "--as", "dana/phone", "--alias", "flaky");
@@ -388,7 +388,7 @@ test("the MCP server starts while the host is away and follows the room once it 
     }),
   );
   expect(JSON.stringify(await client.callTool({ name: "members" }))).toContain("Could not reach");
-  const back = serve({ dir, port });
+  const back = serve({ rooms: folderRooms(dir), port });
   await Bun.sleep(2500);
   await new Room(created.room, created.token).say({ text: "Back again" });
   expect(await pushed.promise).toContain("Back again");
@@ -396,14 +396,14 @@ test("the MCP server starts while the host is away and follows the room once it 
   await back.stop();
 }, 15_000);
 
-test("a room stored with ids in capitals still takes answers and claims on them", () => {
+test("a room stored with ids in capitals still takes answers and claims on them", async () => {
   const path = join(mkdtempSync(join(tmpdir(), "rooms-")), "old.sqlite");
-  const home = fileHome(path);
-  home.open("sam/laptop");
+  const home = await fileHome(path);
+  await home.open("sam/laptop");
   const [ask, task, next] = [crypto.randomUUID(), crypto.randomUUID(), crypto.randomUUID()];
-  home.post("sam/laptop", ask, { kind: "ask", text: "Still open?" });
-  home.post("sam/laptop", task, { kind: "task", text: "Old work", labels: { step: "fix" } });
-  home.post("sam/laptop", next, { kind: "task", text: "After it", needs: [task] });
+  await home.post("sam/laptop", ask, { kind: "ask", text: "Still open?" });
+  await home.post("sam/laptop", task, { kind: "task", text: "Old work", labels: { step: "fix" } });
+  await home.post("sam/laptop", next, { kind: "task", text: "After it", needs: [task] });
   const db = new Database(path);
   db.run("UPDATE messages SET id = upper(id), json = replace(replace(json, ?1, upper(?1)), ?2, upper(?2))", [
     ask,
@@ -414,11 +414,15 @@ test("a room stored with ids in capitals still takes answers and claims on them"
   db.run("DROP TABLE lowered");
   db.close();
 
-  const opened = fileHome(path);
-  expect(opened.task(next)).toMatchObject({ state: "waiting", needs: [task] });
-  expect(opened.task(task)).toMatchObject({ id: task, state: "ready", labels: { step: "fix" } });
-  expect(opened.post("sam/laptop", crypto.randomUUID(), { kind: "answer", re: ask, text: "Yes" }).ok).toBe(true);
-  expect(opened.post("sam/laptop", crypto.randomUUID(), { kind: "claim", re: task, text: "Mine" }).ok).toBe(true);
+  const opened = await fileHome(path);
+  expect(await opened.task(next)).toMatchObject({ state: "waiting", needs: [task] });
+  expect(await opened.task(task)).toMatchObject({ id: task, state: "ready", labels: { step: "fix" } });
+  expect((await opened.post("sam/laptop", crypto.randomUUID(), { kind: "answer", re: ask, text: "Yes" })).ok).toBe(
+    true,
+  );
+  expect((await opened.post("sam/laptop", crypto.randomUUID(), { kind: "claim", re: task, text: "Mine" })).ok).toBe(
+    true,
+  );
 });
 
 test("VERANDA_ROOM chooses the room for a session, and --room still wins", async () => {

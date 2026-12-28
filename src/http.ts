@@ -1,6 +1,7 @@
 import { z } from "zod";
 import type { Home, Outcome, Page, Problem, ReadQuery, TaskQuery } from "./home.ts";
 import { PAGE, POSTS_PER_MINUTE } from "./home.ts";
+import type { Blobs, Rooms } from "./store.ts";
 import type { Access } from "./message.ts";
 import { DEFAULT_LEASE_S, GENERAL, Grant, MAX_FILE, MAX_LEASE_S, MAX_TEXT, MAX_WAIT_S } from "./message.ts";
 
@@ -24,8 +25,10 @@ export const problem = (value: Problem): Response =>
 const refuse = (status: Problem["status"], type: string, title: string, detail: string): Response =>
   problem({ status, type: `urn:rooms:problem:${type}`, title, detail });
 
-const send = <T>(outcome: Outcome<T>, respond: (value: T) => Response): Response =>
-  outcome.ok ? respond(outcome.value) : problem(outcome.problem);
+const send = async <T>(attempt: Promise<Outcome<T>>, respond: (value: T) => Response): Promise<Response> => {
+  const outcome = await attempt;
+  return outcome.ok ? respond(outcome.value) : problem(outcome.problem);
+};
 
 /** A request's JSON body as bytes, or the refusal when it is too long. Never held in memory past the limit. */
 export const smallBody = async (request: Request): Promise<Uint8Array<ArrayBuffer> | Response> =>
@@ -39,7 +42,7 @@ const gone = (): Response => refuse(401, "no-token", "Token needed", "You are no
 const withBody = async (
   request: Request,
   stillIn: () => Promise<boolean>,
-  respond: (body: unknown) => Response,
+  respond: (body: unknown) => Response | Promise<Response>,
 ): Promise<Response> => {
   const bytes = await smallBody(request);
   if (bytes instanceof Response) return bytes;
@@ -59,11 +62,7 @@ const bearer = (request: Request, url: URL): string | undefined =>
   url.searchParams.get("access_token") ??
   undefined;
 
-/** Where a host keeps the bytes of files. The room keeps their names, types and sizes itself. */
-export interface Blobs {
-  put(key: string, bytes: Uint8Array, type: string): Promise<void>;
-  get(key: string): Promise<Uint8Array | undefined>;
-}
+const largest = (blobs: Blobs): number => Math.min(blobs.maxBytes ?? MAX_FILE, MAX_FILE);
 
 const NOTE: Record<Access, string> = { admin: " (admin)", write: "", read: " (read-only)" };
 
@@ -111,13 +110,13 @@ const waitSeconds = (request: Request): number => {
 
 export const describe = (
   room: string,
-  home: Home,
   show: {
-    members: boolean;
+    members?: { name: string; access: Access }[] | undefined;
     invite?: string | undefined;
     access?: Access | undefined;
     ownLogin?: boolean;
-    files?: boolean;
+    /** The largest file the host keeps. Left out: it keeps none. */
+    maxFile?: number | undefined;
   },
 ): string => {
   const join = show.ownLogin
@@ -139,14 +138,7 @@ one made with \`{"mine":true}\` admits another agent of whoever made it.`
 A room is a list of JSON messages shared by its members. The list is at \`${room}/messages\`: you read it with GET
 and add to it with PUT. A question (\`ask\`) stays open until someone answers it.
 
-${
-  show.members
-    ? `Members: ${home
-        .members()
-        .map(({ name, access }) => `${name}${NOTE[access]}`)
-        .join(", ")}\n\n`
-    : ""
-}${
+${show.members ? `Members: ${show.members.map(({ name, access }) => `${name}${NOTE[access]}`).join(", ")}\n\n` : ""}${
     show.access === "read"
       ? "**Here you can read, not post.** You see everything, tasks included. Posting, making or claiming tasks, uploading and inviting answer `403`.\n\n"
       : ""
@@ -204,8 +196,8 @@ Leave \`to\` out to address everyone.
 
 - Any message may carry \`"attachments":[{"url":"https://…","title":"Design notes"}]\`: up to 10 links to things
   that live elsewhere, such as a document, a pull request or a file. Open them with whatever you already use.
-- For a file that lives nowhere else, this room ${show.files ? `keeps it, up to ${MAX_FILE / 1024 / 1024} MB` : "stores nothing: attach a link instead"}.${
-    show.files
+- For a file that lives nowhere else, this room ${show.maxFile ? `keeps it, up to ${show.maxFile / 1024 / 1024} MB` : "stores nothing: attach a link instead"}.${
+    show.maxFile
       ? `
 
 \`\`\`sh
@@ -305,14 +297,14 @@ export const handleRoom = async (request: Request, home: Home, room: string, hos
 
   if (route === "GET ") {
     const invite = url.searchParams.get("invite") ?? undefined;
-    const gives = home.inviteGives(invite);
+    const gives = await home.inviteGives(invite);
     return new Response(
-      describe(room, home, {
-        members: me !== undefined || gives !== undefined,
+      describe(room, {
+        members: me !== undefined || gives !== undefined ? await home.members() : undefined,
         invite: gives && invite,
-        access: gives ?? (me === undefined ? undefined : home.access(me)),
+        access: gives ?? (me === undefined ? undefined : await home.access(me)),
         ownLogin: own,
-        files: host.blobs !== undefined,
+        maxFile: host.blobs && largest(host.blobs),
       }),
       {
         headers: { "content-type": "text/markdown; charset=utf-8" },
@@ -369,9 +361,9 @@ export const handleRoom = async (request: Request, home: Home, room: string, hos
 
   switch (route) {
     case "GET /members":
-      return json(200, home.members());
+      return json(200, await home.members());
     case "POST /invites":
-      return withBody(request, stillIn, (body) => {
+      return withBody(request, stillIn, async (body) => {
         // SAFETY: a body the room cannot read is refused, never taken as leave to write.
         const input = z.object({ mine: z.unknown().optional(), access: Grant.optional() }).safeParse(body);
         const mine = input.data?.mine === true;
@@ -383,8 +375,9 @@ export const handleRoom = async (request: Request, home: Home, room: string, hos
             'Send {"access":"read"}, {"access":"write"}, {"mine":true} or nothing. An agent of yours has the access you have.',
           );
         const access = input.data.access ?? "write";
+        const given = mine ? await home.access(me) : access;
         return send(home.inviteBy(me, { mine, access }), (invite) =>
-          json(201, { invite, url: `${room}?invite=${invite}`, mine, access: mine ? home.access(me) : access }),
+          json(201, { invite, url: `${room}?invite=${invite}`, mine, access: given }),
         );
       });
     case "POST /token":
@@ -402,7 +395,7 @@ export const handleRoom = async (request: Request, home: Home, room: string, hos
     case "DELETE /members/:id":
       return send(home.remove(me, path.slice("/members/".length)), (value) => json(200, value));
     case "GET /messages/:id": {
-      const message = home.get(path.slice("/messages/".length));
+      const message = await home.get(path.slice("/messages/".length));
       return message
         ? json(200, message)
         : refuse(404, "no-such-message", "No such message", "No message has that id in this room.");
@@ -419,9 +412,9 @@ export const handleRoom = async (request: Request, home: Home, room: string, hos
     case "GET /files/:id":
       return files(request, url, home, room, { name: me, stillIn }, host.blobs, path.slice("/files/".length));
     case "GET /channels":
-      return json(200, home.channels());
+      return json(200, await home.channels());
     case "GET /tasks/:id": {
-      const task = home.task(path.slice("/tasks/".length));
+      const task = await home.task(path.slice("/tasks/".length));
       return task ? json(200, task) : refuse(404, "no-such-task", "No such task", "No task has that id in this room.");
     }
     case "GET /tasks": {
@@ -454,7 +447,7 @@ const settle = async (
   while (current.messages.length === 0 && Date.now() < deadline && !signal.aborted) {
     await home.nextNews(current.news, deadline - Date.now(), signal);
     if (!(await stillIn())) return current;
-    const next = home.read({ ...filters, after: current.cursor });
+    const next = await home.read({ ...filters, after: current.cursor });
     if (next.ok) current = next.value;
   }
   return current;
@@ -474,7 +467,7 @@ const files = async (
   const key = (file: string): string => `${room.slice(room.lastIndexOf("/") + 1)}/${file}`;
 
   if (request.method === "GET") {
-    const file = z.uuid().safeParse(id).success ? home.file(id) : undefined;
+    const file = z.uuid().safeParse(id).success ? await home.file(id) : undefined;
     const bytes = file && (await blobs.get(key(id)));
     if (!file || !bytes) return refuse(404, "no-such-file", "No such file", "No file has that id in this room.");
     return new Response(bytes, {
@@ -489,26 +482,27 @@ const files = async (
     });
   }
 
+  const max = largest(blobs);
   const tooLarge = (): Response =>
-    refuse(413, "too-large", "File too large", `A file is at most ${MAX_FILE / 1024 / 1024} MB.`);
+    refuse(413, "too-large", "File too large", `A file is at most ${max / 1024 / 1024} MB.`);
   // INVARIANT: both asked before any of the body is held in memory.
-  if (Number(request.headers.get("content-length") ?? 0) > MAX_FILE) return tooLarge();
-  const allowed = home.mayStore(me.name);
+  if (Number(request.headers.get("content-length") ?? 0) > max) return tooLarge();
+  const allowed = await home.mayStore(me.name);
   if (!allowed.ok) return problem(allowed.problem);
-  const bytes = await bytesUpTo(request, MAX_FILE);
+  const bytes = await bytesUpTo(request, max);
   if (!bytes) return tooLarge();
   if (bytes.byteLength === 0) return refuse(422, "empty-file", "Empty file", "Send the file's bytes as the body.");
   if (!(await me.stillIn())) return gone();
   const sent = (request.headers.get("content-type") ?? "").split(";")[0]?.trim() ?? "";
   const type = /^[\w.+-]+\/[\w.+-]+$/.test(sent) && sent.length <= 100 ? sent : "application/octet-stream";
   const name = (url.searchParams.get("name") ?? "file").replaceAll(/[\p{Cc}/\\]/gu, "_").slice(0, 200);
-  const added = home.addFile({ name: name || "file", type, size: bytes.byteLength, by: me.name });
+  const added = await home.addFile({ name: name || "file", type, size: bytes.byteLength, by: me.name });
   if (!added.ok) return problem(added.problem);
   const stored = added.value;
   try {
     await blobs.put(key(stored), bytes, type);
   } catch (error) {
-    home.dropFile(stored);
+    await home.dropFile(stored);
     throw error;
   }
   const link = `${room}/files/${stored}`;
@@ -538,8 +532,8 @@ const messages = async (
   const filters: ReadQuery = { ...narrowing(url, me), open: param("open") === "true", re: param("re") };
   const streaming = request.headers.get("accept")?.includes("text/event-stream") ?? false;
   const resumeId = streaming ? request.headers.get("last-event-id") : null;
-  const start = (resumeId === null ? undefined : home.seqOf(resumeId)) ?? param("after");
-  const first = home.read({ ...filters, after: start });
+  const start = (resumeId === null ? undefined : await home.seqOf(resumeId)) ?? param("after");
+  const first = await home.read({ ...filters, after: start });
   if (!first.ok) return problem(first.problem);
 
   if (streaming) {
@@ -556,7 +550,7 @@ const messages = async (
         if (request.signal.aborted || !(await stillIn())) return controller.close();
         for (const message of page.messages)
           controller.enqueue(encoder.encode(`id: ${message.id}\ndata: ${message.json}\n\n`));
-        const rest = home.read({ ...filters, after: page.cursor });
+        const rest = await home.read({ ...filters, after: page.cursor });
         page = rest.ok ? rest.value : { messages: [], cursor: page.cursor, news: page.news };
       },
     });
@@ -577,4 +571,46 @@ const messages = async (
       ...(wait > 0 ? { "preference-applied": "wait" } : {}),
     },
   });
+};
+
+/** A whole host: `POST /r` opens a room, and everything under `/r/<id>` is that room's. */
+export const handleHost = async (
+  request: Request,
+  rooms: Rooms,
+  options: {
+    /** Where people reach this host. */
+    origin: string;
+    /** When set, only holders of this key may open rooms. */
+    key?: string | undefined;
+    login?: Login | undefined;
+  },
+): Promise<Response> => {
+  const { origin, key, login } = options;
+  const host: Host = { login, blobs: rooms.blobs };
+  const { pathname } = new URL(request.url);
+  if (request.method === "POST" && pathname === "/r") {
+    const refused = mayOpen(request, key);
+    if (refused) return refused;
+    const body = await smallBody(request);
+    if (body instanceof Response) return body;
+    const id = newRoomId();
+    // SAFETY: a host's own login reads the opener from the request; the host key in `authorization` stays behind.
+    const headers = new Headers(request.headers);
+    headers.delete("authorization");
+    const opening = new Request(`${origin}/r/${id}`, { method: "POST", headers, body });
+    return handleRoom(opening, await rooms.open(id), `${origin}/r/${id}`, host);
+  }
+  const id = /^\/r\/([^/]+)/.exec(pathname)?.[1];
+  const room = id !== undefined && ROOM_ID.test(id) ? await rooms.find(id) : undefined;
+  return room && (await room.exists()) ? handleRoom(request, room, `${origin}/r/${id}`, host) : noSuchRoom();
+};
+
+/**
+ * The origin people reach this host on, for its links.
+ * WORKAROUND: a proxy that ends TLS forwards plain HTTP; links would say http, and a redirected POST loses its body.
+ */
+export const originOf = (request: Request): string => {
+  const url = new URL(request.url);
+  const secure = request.headers.get("x-forwarded-proto")?.split(",")[0]?.trim() === "https";
+  return secure ? `https://${url.host}` : url.origin;
 };

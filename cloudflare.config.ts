@@ -12,10 +12,7 @@ export default defineConfig({
     compatibilityDate: "2026-12-01",
     compatibilityFlags: ["nodejs_compat"],
     observability: { enabled: true },
-    env: {
-      ROOMS: bindings.durableObject({ worker: "veranda", exportName: "RoomObject" }),
-      ...(bucket ? { FILES: bindings.r2({ name: bucket }) } : {}),
-    },
+    env: bucket ? { FILES: bindings.r2({ name: bucket }) } : {},
     exports: { RoomObject: exports.durableObject({ storage: "sqlite" }) },
   },
 });

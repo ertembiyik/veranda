@@ -41,3 +41,26 @@ jobs:
       - run: bun run test:worker
         env:
           ROOMS_BUCKET: veranda-files
+
+  # Rooms in Postgres, as a Vercel host keeps them, held to the same tests.
+  postgres:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_PASSWORD: rooms
+        ports: ["5432:5432"]
+        options: --health-cmd pg_isready --health-interval 2s --health-retries 20
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          filter: blob:none
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version-file: package.json
+      - run: bun install --frozen-lockfile
+      - run: bun test test/room.test.ts
+        env:
+          ROOMS_POSTGRES: postgres://postgres:rooms@127.0.0.1:5432/postgres

@@ -6,3 +6,4 @@ data
 .dev.vars
 .wrangler
 .cloudflare
+.vercel

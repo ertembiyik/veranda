@@ -17,19 +17,10 @@ import {
   person,
   stable,
 } from "./message.ts";
+import type { Sql, SqlRow, SqlValue, Store } from "./store.ts";
 import type { Held } from "./tasks.ts";
+import { prepare } from "./schema.ts";
 import { step } from "./tasks.ts";
-
-export type SqlValue = string | number | null;
-export type SqlRow = Record<string, SqlValue>;
-
-/** The whole storage contract: a home is anything that can run these two calls on SQLite. */
-export interface Sql {
-  run(query: string, ...params: SqlValue[]): void;
-  all(query: string, ...params: SqlValue[]): SqlRow[];
-  /** Runs `work` on one snapshot; its writes land together or not at all. */
-  transaction<T>(work: () => T): T;
-}
 
 export interface Problem {
   status: 400 | 401 | 403 | 404 | 409 | 413 | 422 | 429;
@@ -52,13 +43,13 @@ const noSuchMember = (): Outcome<never> =>
 const ROWS = "SELECT seq, id, json FROM messages";
 // INVARIANT: `dana/phone` is reached by an entry naming her, naming Dana, or by a message for everyone (`*`).
 const FOR = "EXISTS (SELECT 1 FROM recipients WHERE recipients.seq = messages.seq AND name IN (?, ?, ?))";
-const NEXT_FOR = "SELECT seq FROM (SELECT seq FROM recipients WHERE name = ? AND seq > ? ORDER BY seq LIMIT ?)";
+const NEXT_FOR =
+  "SELECT seq FROM (SELECT seq FROM recipients WHERE name = ? AND seq > ? ORDER BY seq LIMIT ?) AS next_for";
 const LABELLED = "EXISTS (SELECT 1 FROM labels WHERE labels.id = messages.id AND key = ? AND value = ?)";
 // INVARIANT: a task's phase, in the one place that reads it: finished, else held, else blocked by a need, else free.
 // INVARIANT: held comes first, so reopening something a task needed never takes it from whoever is working on it.
 const TASKS = `SELECT messages.seq AS seq, messages.json AS json, tasks.holder AS holder, tasks.until AS until,
   tasks.result AS result,
-  (SELECT json_group_object(key, value) FROM labels WHERE labels.id = tasks.id) AS labels,
   CASE WHEN tasks.state != 'open' THEN tasks.state
     WHEN tasks.until > ? THEN 'claimed'
     WHEN EXISTS (SELECT 1 FROM needs JOIN tasks need ON need.id = needs.needed
@@ -97,6 +88,19 @@ export interface TaskQuery extends Pick<ReadQuery, "after" | "to" | "channel" | 
   state?: string | undefined;
 }
 
+const view = (row: SqlRow, stored: Message, labels: Record<string, string>): Task => {
+  const phase = String(row.phase);
+  const message = Object.fromEntries(Object.entries(stored).filter(([key]) => !DERIVED.some((own) => own === key)));
+  return Task.parse({
+    ...message,
+    state: phase,
+    labels,
+    ...(row.holder !== null && phase !== "ready" && phase !== "waiting" ? { holder: row.holder } : {}),
+    ...(phase === "claimed" ? { until: new Date(Number(row.until)).toISOString() } : {}),
+    ...(row.result === null ? {} : { result: row.result }),
+  });
+};
+
 type Cursor = { ok: true; value: number } | { ok: false; problem: Problem };
 
 /** A message as the room stored it. `json` is served as it is: only `post` writes it, and it validates first. */
@@ -119,110 +123,222 @@ export interface Page {
   news: number;
 }
 
-const lower = (value: unknown): unknown => (typeof value === "string" ? value.toLowerCase() : value);
-
+/** What happens in a room, one call per transaction. This is all the rest of Veranda knows about a room's storage. */
 export class Home {
-  readonly #sql: Sql;
+  readonly #store: Store;
   readonly #now: () => number;
   readonly #waiters = new Set<() => void>();
   #news = 0;
-  readonly #recent = new Map<string, number[]>();
   #opened = false;
 
-  constructor(sql: Sql, now: () => number = Date.now) {
-    this.#sql = sql;
+  private constructor(store: Store, now: () => number) {
+    this.#store = store;
     this.#now = now;
-    sql.run(
-      `CREATE TABLE IF NOT EXISTS messages(seq INTEGER PRIMARY KEY AUTOINCREMENT, id TEXT UNIQUE NOT NULL, json TEXT NOT NULL, kind TEXT NOT NULL, re TEXT, channel TEXT NOT NULL DEFAULT '${GENERAL}')`,
-    );
-    // INVARIANT: rooms stored before channels existed get the column, and every old message lands in the default channel.
-    const [table] = sql.all("SELECT sql FROM sqlite_master WHERE name = 'messages'");
-    if (!String(table?.sql).includes("channel"))
-      sql.run(`ALTER TABLE messages ADD COLUMN channel TEXT NOT NULL DEFAULT '${GENERAL}'`);
-    sql.run("CREATE INDEX IF NOT EXISTS messages_channel ON messages(channel, seq)");
-    sql.run(
-      "CREATE TABLE IF NOT EXISTS labels(id TEXT NOT NULL, key TEXT NOT NULL, value TEXT NOT NULL, PRIMARY KEY(id, key)) WITHOUT ROWID",
-    );
-    sql.run("CREATE INDEX IF NOT EXISTS labels_value ON labels(key, value)");
-    sql.run(
-      "CREATE TABLE IF NOT EXISTS tasks(id TEXT PRIMARY KEY, state TEXT NOT NULL, holder TEXT, until INTEGER, result TEXT) WITHOUT ROWID",
-    );
-    sql.run("CREATE INDEX IF NOT EXISTS tasks_state ON tasks(state)");
-    sql.run(
-      "CREATE TABLE IF NOT EXISTS files(id TEXT PRIMARY KEY, name TEXT NOT NULL, type TEXT NOT NULL, size INTEGER NOT NULL, by TEXT NOT NULL, at INTEGER NOT NULL) WITHOUT ROWID",
-    );
-    sql.run(
-      "CREATE TABLE IF NOT EXISTS needs(task TEXT NOT NULL, needed TEXT NOT NULL, PRIMARY KEY(task, needed)) WITHOUT ROWID",
-    );
-    sql.run("CREATE INDEX IF NOT EXISTS messages_re ON messages(re)");
-    sql.run("CREATE INDEX IF NOT EXISTS messages_kind ON messages(kind, seq)");
-    // INVARIANT: the rule itself, held by the database: an ask has at most one answer.
-    sql.run("CREATE UNIQUE INDEX IF NOT EXISTS one_answer ON messages(re) WHERE kind = 'answer'");
-    sql.run(
-      "CREATE TABLE IF NOT EXISTS recipients(name TEXT NOT NULL, seq INTEGER NOT NULL, PRIMARY KEY(name, seq)) WITHOUT ROWID",
-    );
-    // INVARIANT: rooms stored before recipients existed are filled in once, all or nothing.
-    sql.transaction(() => {
-      if (sql.all("SELECT 1 FROM recipients LIMIT 1").length > 0) return;
-      for (const row of this.#rows(ROWS)) this.#address(row.seq, Message.parse(JSON.parse(row.json)).to);
-    });
-    sql.run("CREATE TABLE IF NOT EXISTS members(name TEXT PRIMARY KEY, token TEXT UNIQUE NOT NULL)");
-    sql.run(
-      "CREATE TABLE IF NOT EXISTS invites(secret TEXT PRIMARY KEY, expires INTEGER NOT NULL, used INTEGER NOT NULL DEFAULT 0)",
-    );
-    sql.run("CREATE TABLE IF NOT EXISTS invited(secret TEXT PRIMARY KEY, person TEXT NOT NULL) WITHOUT ROWID");
-    // INVARIANT: whoever is not listed may write, so rooms stored before read-only access existed stay as they were.
-    sql.run("CREATE TABLE IF NOT EXISTS readers(person TEXT PRIMARY KEY) WITHOUT ROWID");
-    sql.run("CREATE TABLE IF NOT EXISTS reading(secret TEXT PRIMARY KEY) WITHOUT ROWID");
-    sql.run("CREATE TABLE IF NOT EXISTS keeper(person TEXT NOT NULL)");
-    this.#appointKeeper();
-    sql.run("CREATE TABLE IF NOT EXISTS lowered(done INTEGER NOT NULL)");
-    this.#lowerIds();
   }
 
-  get exists(): boolean {
+  static async over(store: Store, now: () => number = Date.now): Promise<Home> {
+    await store.transaction("write", async (sql) => {
+      await prepare(sql, store.dialect);
+      await new Rules(sql, now).appointKeeper();
+    });
+    return new Home(store, now);
+  }
+
+  #read<T>(work: (room: Rules) => Promise<T>): Promise<T> {
+    return this.#store.transaction("read", (sql) => work(new Rules(sql, this.#now)));
+  }
+
+  #write<T>(work: (room: Rules) => Promise<T>): Promise<T> {
+    return this.#store.transaction("write", (sql) => work(new Rules(sql, this.#now)));
+  }
+
+  async exists(): Promise<boolean> {
     // INVARIANT: the last member cannot be removed, so a room that exists stays so.
-    this.#opened ||= this.#sql.all("SELECT 1 FROM members LIMIT 1").length > 0;
+    this.#opened ||= await this.#read((room) => room.exists());
     return this.#opened;
   }
 
+  open(...input: Parameters<Rules["open"]>): ReturnType<Rules["open"]> {
+    return this.#write((room) => room.open(...input));
+  }
+
+  invite(): Promise<string> {
+    return this.#write((room) => room.invite());
+  }
+
+  inviteBy(...input: Parameters<Rules["inviteBy"]>): ReturnType<Rules["inviteBy"]> {
+    return this.#write((room) => room.inviteBy(...input));
+  }
+
+  inviteGives(invite: string | undefined): Promise<Access | undefined> {
+    return this.#read((room) => room.inviteGives(invite));
+  }
+
+  join(input: Parameters<Rules["join"]>[0]): ReturnType<Rules["join"]> {
+    return this.#write((room) => room.join(input));
+  }
+
+  renewToken(...input: Parameters<Rules["renewToken"]>): ReturnType<Rules["renewToken"]> {
+    return this.#write((room) => room.renewToken(...input));
+  }
+
+  member(token: string | undefined): Promise<string | undefined> {
+    return this.#read((room) => room.member(token));
+  }
+
+  members(): ReturnType<Rules["members"]> {
+    return this.#read((room) => room.members());
+  }
+
+  access(name: string): Promise<Access> {
+    return this.#read((room) => room.access(name));
+  }
+
+  setAccess(...input: Parameters<Rules["setAccess"]>): ReturnType<Rules["setAccess"]> {
+    return this.#write((room) => room.setAccess(...input));
+  }
+
+  async remove(by: string, target: string): Promise<Outcome<{ removed: string[] }>> {
+    const outcome = await this.#write((room) => room.remove(by, target));
+    // INVARIANT: whoever is waiting on this room asks again whether they are still in it.
+    if (outcome.ok) this.#wake();
+    return outcome;
+  }
+
+  seat(name: string): Promise<string | undefined> {
+    return this.#write((room) => room.seat(name));
+  }
+
+  get(id: string): Promise<Message | undefined> {
+    return this.#read((room) => room.get(id));
+  }
+
+  async post(from: string, id: string, body: unknown): Promise<Outcome<{ created: boolean; message: Message }>> {
+    const outcome = await this.#write((room) => room.post(from, id, body));
+    if (outcome.ok && outcome.value.created) this.#wake();
+    return outcome;
+  }
+
+  async read(query: ReadQuery = {}): Promise<Outcome<Page>> {
+    // INVARIANT: counted before the list is read: news that lands in between is looked at twice, never missed.
+    const news = this.#news;
+    const page = await this.#read((room) => room.read(query));
+    return page.ok ? ok({ ...page.value, news }) : page;
+  }
+
+  seqOf(id: string): Promise<string | undefined> {
+    return this.#read((room) => room.seqOf(id));
+  }
+
+  channels(): ReturnType<Rules["channels"]> {
+    return this.#read((room) => room.channels());
+  }
+
+  tasks(query: TaskQuery = {}): ReturnType<Rules["tasks"]> {
+    return this.#read((room) => room.tasks(query));
+  }
+
+  task(id: string): Promise<Task | undefined> {
+    return this.#read((room) => room.task(id));
+  }
+
+  mayStore(from: string): Promise<Outcome<true>> {
+    return this.#write((room) => room.mayStore(from));
+  }
+
+  addFile(file: Parameters<Rules["addFile"]>[0]): Promise<Outcome<string>> {
+    return this.#write((room) => room.addFile(file));
+  }
+
+  dropFile(id: string): Promise<void> {
+    return this.#write((room) => room.dropFile(id));
+  }
+
+  file(id: string): Promise<StoredFile | undefined> {
+    return this.#read((room) => room.file(id));
+  }
+
+  #wake(): void {
+    this.#news += 1;
+    for (const wake of this.#waiters) wake();
+  }
+
+  /**
+   * Resolves once there may be news since a page's `news`, or when the time runs out or the caller goes away. Where
+   * other processes write to the room too, it resolves every so often so that the caller looks at the list again.
+   */
+  nextNews(since: number, ms: number, signal?: AbortSignal): Promise<void> {
+    if (signal?.aborted || this.#news !== since) return Promise.resolve();
+    return new Promise((resolve) => {
+      const done = (): void => {
+        clearTimeout(timer);
+        this.#waiters.delete(done);
+        signal?.removeEventListener("abort", done);
+        resolve();
+      };
+      const timer = setTimeout(done, Math.min(ms, this.#store.lookAgainMs ?? ms));
+      this.#waiters.add(done);
+      signal?.addEventListener("abort", done, { once: true });
+    });
+  }
+}
+
+/** The room's rules, over one transaction. */
+class Rules {
+  readonly #sql: Sql;
+  readonly #now: () => number;
+
+  constructor(sql: Sql, now: () => number) {
+    this.#sql = sql;
+    this.#now = now;
+  }
+
+  async exists(): Promise<boolean> {
+    return (await this.#sql.all("SELECT 1 FROM members LIMIT 1")).length > 0;
+  }
+
   /** The first member of a new room. Fails once the room has anyone in it. */
-  open(name: string): Outcome<{ from: string; token: string; invite: string }> {
-    if (this.exists) return fail(409, "room-exists", "Room exists", "This room already has members; join it instead.");
+  async open(name: string): Promise<Outcome<{ from: string; token: string; invite: string }>> {
+    if (await this.exists())
+      return fail(409, "room-exists", "Room exists", "This room already has members; join it instead.");
     const parsed = Name.safeParse(name);
     if (!parsed.success) return fail(422, "bad-name", "Invalid name", z.prettifyError(parsed.error));
-    return ok({ from: parsed.data, token: this.#admit(parsed.data), invite: this.invite() });
+    return ok({
+      from: parsed.data,
+      token: await this.#admit(parsed.data),
+      invite: await this.#invite(undefined, "write"),
+    });
   }
 
   /** What someone in the room makes: an invite for someone new, or with `mine` for one more agent of theirs. */
-  inviteBy(from: string, options: { mine: boolean; access: Grant }): Outcome<string> {
-    return this.#sql.transaction(
-      () =>
-        this.#readOnly(from) ??
-        this.#throttle(from) ??
-        ok(this.#invite(options.mine ? person(from) : undefined, options.access)),
+  async inviteBy(from: string, options: { mine: boolean; access: Grant }): Promise<Outcome<string>> {
+    return (
+      (await this.#readOnly(from)) ??
+      (await this.#throttle(from)) ??
+      ok(await this.#invite(options.mine ? person(from) : undefined, options.access))
     );
   }
 
   /** An invite the host itself makes, for someone new who may write. */
-  invite(): string {
-    return this.#sql.transaction(() => this.#invite(undefined, "write"));
+  async invite(): Promise<string> {
+    return await this.#invite(undefined, "write");
   }
 
-  #invite(owner: string | undefined, access: Grant): string {
+  async #invite(owner: string | undefined, access: Grant): Promise<string> {
     const value = secret();
     const now = this.#now();
-    this.#sql.run("DELETE FROM invites WHERE used = 1 OR expires <= ?", now);
+    await this.#sql.run("DELETE FROM invites WHERE used = 1 OR expires <= ?", now);
     // INVARIANT: the oldest give way, so a member in a loop cannot fill the room's storage.
-    this.#sql.run(
+    await this.#sql.run(
       "DELETE FROM invites WHERE secret NOT IN (SELECT secret FROM invites ORDER BY expires DESC, rowid DESC LIMIT ?)",
       LIVE_INVITES - 1,
     );
     for (const table of ["invited", "reading"])
-      this.#sql.run(`DELETE FROM ${table} WHERE secret NOT IN (SELECT secret FROM invites)`);
-    this.#sql.run("INSERT INTO invites(secret, expires) VALUES (?, ?)", hash(value), now + INVITE_TTL_MS);
-    if (owner !== undefined) this.#sql.run("INSERT INTO invited(secret, person) VALUES (?, ?)", hash(value), owner);
-    if (access === "read") this.#sql.run("INSERT INTO reading(secret) VALUES (?)", hash(value));
+      await this.#sql.run(`DELETE FROM ${table} WHERE secret NOT IN (SELECT secret FROM invites)`);
+    await this.#sql.run("INSERT INTO invites(secret, expires) VALUES (?, ?)", hash(value), now + INVITE_TTL_MS);
+    if (owner !== undefined)
+      await this.#sql.run("INSERT INTO invited(secret, person) VALUES (?, ?)", hash(value), owner);
+    if (access === "read") await this.#sql.run("INSERT INTO reading(secret) VALUES (?)", hash(value));
     return value;
   }
 
@@ -230,174 +346,141 @@ export class Home {
    * A new token for a member, for when the old one may be known to someone else. The old one stops working, and so do
    * unused invites, which it may have been used to make. A member who sends the new token cannot lose it with the reply.
    */
-  renewToken(name: string, chosen?: string): Outcome<string> {
+  async renewToken(name: string, chosen?: string): Promise<Outcome<string>> {
     if (chosen !== undefined && !/^[\w-]{43,200}$/.test(chosen))
       return fail(422, "weak-token", "Weak token", "A token is 43 to 200 random letters, digits, - or _.");
     const token = chosen ?? secret();
-    return this.#sql.transaction((): Outcome<string> => {
-      const holder = this.member(token);
-      if (holder !== undefined && holder !== name)
-        return fail(422, "weak-token", "Weak token", "Make a new random token and try again.");
-      this.#sql.run("UPDATE members SET token = ? WHERE name = ?", hash(token), name);
-      this.#endInvites(name);
-      return ok(token);
-    });
+    const holder = await this.member(token);
+    if (holder !== undefined && holder !== name)
+      return fail(422, "weak-token", "Weak token", "Make a new random token and try again.");
+    await this.#sql.run("UPDATE members SET token = ? WHERE name = ?", hash(token), name);
+    await this.#endInvites(name);
+    return ok(token);
   }
 
   /** Ends every unused invite, unless `by` could not have made any. */
-  #endInvites(by: string): void {
-    if (this.access(by) === "read") return;
-    for (const table of ["invites", "invited", "reading"]) this.#sql.run(`DELETE FROM ${table}`);
+  async #endInvites(by: string): Promise<void> {
+    if ((await this.access(by)) === "read") return;
+    for (const table of ["invites", "invited", "reading"]) await this.#sql.run(`DELETE FROM ${table}`);
   }
 
   /** The one place that says what someone may do here. It belongs to the person, so all their agents share it. */
-  access(name: string): Access {
+  async access(name: string): Promise<Access> {
     const who = person(name);
-    if (who === this.#keeper()) return "admin";
-    return this.#sql.all("SELECT 1 FROM readers WHERE person = ?", who).length > 0 ? "read" : "write";
+    if (who === (await this.#keeper())) return "admin";
+    return (await this.#sql.all("SELECT 1 FROM readers WHERE person = ?", who)).length > 0 ? "read" : "write";
   }
 
-  #keeper(): string | undefined {
-    const person = this.#sql.all("SELECT person FROM keeper")[0]?.person;
+  async #keeper(): Promise<string | undefined> {
+    const person = (await this.#sql.all("SELECT person FROM keeper"))[0]?.person;
     return typeof person === "string" ? person : undefined;
   }
 
   /** Why `from` may not add anything here, if they may not. */
-  #readOnly(from: string): Outcome<never> | undefined {
-    if (this.access(from) !== "read") return undefined;
+  async #readOnly(from: string): Promise<Outcome<never> | undefined> {
+    if ((await this.access(from)) !== "read") return undefined;
     return fail(
       403,
       "read-only",
       "Read-only",
-      `\`${person(from)}\` can read this room, but not post, take tasks, upload or invite. \`${this.#keeper()}\`, its admin, can change that.`,
+      `\`${person(from)}\` can read this room, but not post, take tasks, upload or invite. \`${await this.#keeper()}\`, its admin, can change that.`,
     );
   }
 
   /** The admin decides what everyone else may do. Lowering it ends unused invites: that person may have made some. */
-  setAccess(by: string, target: string, access: Grant): Outcome<{ name: string; access: Access }> {
-    return this.#sql.transaction((): Outcome<{ name: string; access: Access }> => {
-      const keeper = this.#keeper();
-      if (person(by) !== keeper)
-        return fail(403, "not-admin", "Not the admin", `Only \`${keeper}\`, this room's admin, changes access.`);
-      if (target !== person(target))
-        return fail(
-          422,
-          "not-a-person",
-          "Not a person",
-          `Access belongs to a person and all their agents: send \`${person(target)}\`.`,
-        );
-      if (!this.members().some(({ name }) => person(name) === target)) return noSuchMember();
-      if (target === keeper)
-        return fail(409, "is-admin", "Is the admin", "The admin can always write. Change someone else's access.");
-      if (access === "read") {
-        this.#endInvites(by);
-        this.#sql.run("INSERT OR IGNORE INTO readers(person) VALUES (?)", target);
-      } else this.#sql.run("DELETE FROM readers WHERE person = ?", target);
-      return ok({ name: target, access });
-    });
-  }
-
-  /** Rooms stored before 0.8.1 kept ids as they were sent; now every id is looked up in lowercase. */
-  #lowerIds(): void {
-    this.#sql.transaction(() => {
-      if (this.#sql.all("SELECT 1 FROM lowered").length > 0) return;
-      for (const row of this.#sql.all(
-        "SELECT seq, id, json FROM messages WHERE id != lower(id) OR re != lower(re) OR kind = 'task'",
-      )) {
-        const id = String(row.id).toLowerCase();
-        if (this.#sql.all("SELECT 1 FROM messages WHERE id = ? AND seq != ?", id, Number(row.seq)).length > 0) continue;
-        const stored = z.looseObject({}).parse(JSON.parse(String(row.json)));
-        const { re, needs } = stored;
-        const json = JSON.stringify({
-          ...stored,
-          id,
-          ...(re === undefined ? {} : { re: lower(re) }),
-          ...(Array.isArray(needs) ? { needs: needs.map(lower) } : {}),
-        });
-        this.#sql.run(
-          "UPDATE OR IGNORE messages SET id = ?, re = lower(re), json = ? WHERE seq = ?",
-          id,
-          json,
-          Number(row.seq),
-        );
-      }
-      this.#sql.run("UPDATE OR IGNORE labels SET id = lower(id)");
-      this.#sql.run("UPDATE OR IGNORE tasks SET id = lower(id)");
-      this.#sql.run("UPDATE OR IGNORE needs SET task = lower(task), needed = lower(needed)");
-      this.#sql.run("INSERT INTO lowered(done) VALUES (1)");
-    });
+  async setAccess(by: string, target: string, access: Grant): Promise<Outcome<{ name: string; access: Access }>> {
+    const keeper = await this.#keeper();
+    if (person(by) !== keeper)
+      return fail(403, "not-admin", "Not the admin", `Only \`${keeper}\`, this room's admin, changes access.`);
+    if (target !== person(target))
+      return fail(
+        422,
+        "not-a-person",
+        "Not a person",
+        `Access belongs to a person and all their agents: send \`${person(target)}\`.`,
+      );
+    if (!(await this.members()).some(({ name }) => person(name) === target)) return noSuchMember();
+    if (target === keeper)
+      return fail(409, "is-admin", "Is the admin", "The admin can always write. Change someone else's access.");
+    if (access === "read") {
+      await this.#endInvites(by);
+      await this.#sql.run("INSERT INTO readers(person) VALUES (?) ON CONFLICT DO NOTHING", target);
+    } else await this.#sql.run("DELETE FROM readers WHERE person = ?", target);
+    return ok({ name: target, access });
   }
 
   /**
    * Takes away a member's access. `dana` removes Dana and every agent of hers. A person removes their own agents, and
    * the admin removes anyone. What they wrote stays, and unused invites end: a removed member may hold some.
    */
-  remove(by: string, target: string): Outcome<{ removed: string[] }> {
-    const outcome = this.#sql.transaction((): Outcome<{ removed: string[] }> => {
-      const names = this.members().map(({ name }) => name);
-      const removed = names.filter((name) => addresses(target, name));
-      const keeper = this.#keeper();
-      if (person(target) !== person(by) && person(by) !== keeper)
-        return fail(
-          403,
-          "not-yours-to-remove",
-          "Not yours to remove",
-          `You can remove your own agents. Only \`${keeper}\`, this room's admin, can remove someone else.`,
-        );
-      if (removed.length === 0) return noSuchMember();
-      const left = names.filter((name) => !removed.includes(name));
-      // INVARIANT: someone who may write always remains, so there is always an admin and never a read-only one.
-      if (left.every((name) => this.access(name) === "read"))
-        return fail(
-          409,
-          "last-member",
-          "Last member",
-          "A room keeps at least one member who can write. Invite someone, or let someone here write, first.",
-        );
-      for (const name of removed) this.#sql.run("DELETE FROM members WHERE name = ?", name);
-      this.#endInvites(by);
-      if (!left.some((name) => person(name) === person(target)))
-        this.#sql.run("DELETE FROM readers WHERE person = ?", person(target));
-      this.#appointKeeper();
-      return ok({ removed });
-    });
-    // INVARIANT: whoever is waiting on this room asks again whether they are still in it.
-    if (outcome.ok) this.#wake();
-    return outcome;
+  async remove(by: string, target: string): Promise<Outcome<{ removed: string[] }>> {
+    const members = await this.members();
+    const removed = members.map(({ name }) => name).filter((name) => addresses(target, name));
+    const keeper = await this.#keeper();
+    if (person(target) !== person(by) && person(by) !== keeper)
+      return fail(
+        403,
+        "not-yours-to-remove",
+        "Not yours to remove",
+        `You can remove your own agents. Only \`${keeper}\`, this room's admin, can remove someone else.`,
+      );
+    if (removed.length === 0) return noSuchMember();
+    const left = members.filter(({ name }) => !removed.includes(name));
+    // INVARIANT: someone who may write always remains, so there is always an admin and never a read-only one.
+    if (left.every(({ access }) => access === "read"))
+      return fail(
+        409,
+        "last-member",
+        "Last member",
+        "A room keeps at least one member who can write. Invite someone, or let someone here write, first.",
+      );
+    for (const name of removed) await this.#sql.run("DELETE FROM members WHERE name = ?", name);
+    await this.#endInvites(by);
+    if (!left.some(({ name }) => person(name) === person(target)))
+      await this.#sql.run("DELETE FROM readers WHERE person = ?", person(target));
+    await this.appointKeeper();
+    return ok({ removed });
   }
 
   /** The admin is whoever opened the room, or after them the longest-seated person who may write: always someone here, so nobody gets it by taking a name that was given up. */
-  #appointKeeper(): void {
-    const keeper = this.#keeper();
-    const seated = this.#sql
-      .all("SELECT name FROM members ORDER BY rowid")
+  async appointKeeper(): Promise<void> {
+    const keeper = await this.#keeper();
+    const readers = await this.#readers();
+    const seated = (await this.#sql.all("SELECT name FROM members ORDER BY rowid"))
       .map((row) => person(String(row.name)))
-      .filter((name) => this.access(name) !== "read");
+      .filter((name) => name === keeper || !readers.has(name));
     const [oldest] = seated;
     if (oldest === undefined || seated.some((name) => name === keeper)) return;
-    this.#sql.run("DELETE FROM keeper");
-    this.#sql.run("INSERT INTO keeper(person) VALUES (?)", oldest);
+    await this.#sql.run("DELETE FROM keeper");
+    await this.#sql.run("INSERT INTO keeper(person) VALUES (?)", oldest);
   }
 
-  member(token: string | undefined): string | undefined {
+  async #readers(): Promise<Set<string>> {
+    return new Set((await this.#sql.all("SELECT person FROM readers")).map((row) => String(row.person)));
+  }
+
+  async member(token: string | undefined): Promise<string | undefined> {
     if (!token) return undefined;
-    const [row] = this.#sql.all("SELECT name FROM members WHERE token = ?", hash(token));
+    const [row] = await this.#sql.all("SELECT name FROM members WHERE token = ?", hash(token));
     const name = row?.name;
     return typeof name === "string" ? name : undefined;
   }
 
-  members(): { name: string; access: Access }[] {
-    return this.#sql
-      .all("SELECT name FROM members ORDER BY name")
-      .map((row) => String(row.name))
-      .map((name) => ({ name, access: this.access(name) }));
+  async members(): Promise<{ name: string; access: Access }[]> {
+    const keeper = await this.#keeper();
+    const readers = await this.#readers();
+    return (await this.#sql.all("SELECT name FROM members ORDER BY name")).map((row) => {
+      const name = String(row.name);
+      const who = person(name);
+      return { name, access: who === keeper ? "admin" : readers.has(who) ? "read" : "write" };
+    });
   }
 
   /** What an invite that still works lets its holder do, or nothing. */
-  inviteGives(invite: string | undefined): Access | undefined {
+  async inviteGives(invite: string | undefined): Promise<Access | undefined> {
     if (!invite) return undefined;
     const secretHash = hash(invite);
-    const [live] = this.#sql.all(
+    const [live] = await this.#sql.all(
       `SELECT person, EXISTS (SELECT 1 FROM reading WHERE reading.secret = invites.secret) AS reads
         FROM invites LEFT JOIN invited ON invited.secret = invites.secret
         WHERE invites.secret = ? AND used = 0 AND expires > ?`,
@@ -405,30 +488,28 @@ export class Home {
       this.#now(),
     );
     if (!live) return undefined;
-    return live.person === null ? (live.reads === 1 ? "read" : "write") : this.access(String(live.person));
+    return live.person === null ? (live.reads === 1 ? "read" : "write") : await this.access(String(live.person));
   }
 
   /** A new person needs an invite. A further agent of a person already here needs that person's token or invite. */
-  join(input: {
+  async join(input: {
     name: unknown;
     invite?: string | undefined;
     sponsor?: string | undefined;
-  }): Outcome<{ from: string; token: string; access: Access }> {
-    return this.#sql.transaction(() => {
-      const joined = this.#join(input);
-      return joined.ok ? ok({ ...joined.value, access: this.access(joined.value.from) }) : joined;
-    });
+  }): Promise<Outcome<{ from: string; token: string; access: Access }>> {
+    const joined = await this.#join(input);
+    return joined.ok ? ok({ ...joined.value, access: await this.access(joined.value.from) }) : joined;
   }
 
-  #join(input: {
+  async #join(input: {
     name: unknown;
     invite?: string | undefined;
     sponsor?: string | undefined;
-  }): Outcome<{ from: string; token: string }> {
+  }): Promise<Outcome<{ from: string; token: string }>> {
     const parsed = Name.safeParse(input.name);
     if (!parsed.success) return fail(422, "bad-name", "Invalid name", z.prettifyError(parsed.error));
     const name = parsed.data;
-    const names = this.members().map((member) => member.name);
+    const names = (await this.members()).map((member) => member.name);
     // SAFETY: who may join is settled before anything about existing names is said.
     const taken = (): Outcome<never> | undefined =>
       names.includes(name)
@@ -444,10 +525,10 @@ export class Home {
           `Your token belongs to \`${person(input.sponsor)}\`, so it can only add \`${person(input.sponsor)}/<agent>\`.`,
         );
       }
-      return taken() ?? this.#oneMore(name, names) ?? ok({ from: name, token: this.#admit(name) });
+      return taken() ?? (await this.#oneMore(name, names)) ?? ok({ from: name, token: await this.#admit(name) });
     }
 
-    const access = this.inviteGives(input.invite);
+    const access = await this.inviteGives(input.invite);
     if (access === undefined) {
       return fail(
         403,
@@ -457,7 +538,7 @@ export class Home {
       );
     }
     const secretHash = hash(input.invite ?? "");
-    const owner = this.#sql.all("SELECT person FROM invited WHERE secret = ?", secretHash)[0]?.person;
+    const owner = (await this.#sql.all("SELECT person FROM invited WHERE secret = ?", secretHash))[0]?.person;
     if (owner !== undefined && owner !== person(name))
       return fail(
         403,
@@ -465,7 +546,7 @@ export class Home {
         "Not your name",
         `This invite is for another agent of \`${owner}\`: join as \`${owner}/<agent>\`.`,
       );
-    const refused = taken() ?? this.#oneMore(name, names);
+    const refused = taken() ?? (await this.#oneMore(name, names));
     if (refused) return refused;
     if (owner === undefined && names.some((existing) => person(existing) === person(name))) {
       return fail(
@@ -475,12 +556,13 @@ export class Home {
         `\`${person(name)}\` is already in this room. Another agent of theirs needs an invite they made for it: \`veranda invite --mine\`, or POST /invites with {"mine":true}.`,
       );
     }
-    this.#sql.run("UPDATE invites SET used = 1 WHERE secret = ?", secretHash);
-    if (access === "read") this.#sql.run("INSERT OR IGNORE INTO readers(person) VALUES (?)", person(name));
-    return ok({ from: name, token: this.#admit(name) });
+    await this.#sql.run("UPDATE invites SET used = 1 WHERE secret = ?", secretHash);
+    if (access === "read")
+      await this.#sql.run("INSERT INTO readers(person) VALUES (?) ON CONFLICT DO NOTHING", person(name));
+    return ok({ from: name, token: await this.#admit(name) });
   }
 
-  #oneMore(name: string, names: string[]): Outcome<never> | undefined {
+  async #oneMore(name: string, names: string[]): Promise<Outcome<never> | undefined> {
     if (names.filter((other) => person(other) === person(name)).length < AGENTS_PER_PERSON) return undefined;
     return fail(
       409,
@@ -490,18 +572,12 @@ export class Home {
     );
   }
 
-  get(id: string): Message | undefined {
-    const [row] = this.#rows(`${ROWS} WHERE id = ?`, id.toLowerCase());
+  async get(id: string): Promise<Message | undefined> {
+    const [row] = await this.#rows(`${ROWS} WHERE id = ?`, id.toLowerCase());
     return row && Message.parse(JSON.parse(row.json));
   }
 
-  post(from: string, id: string, body: unknown): Outcome<{ created: boolean; message: Message }> {
-    const outcome = this.#sql.transaction(() => this.#post(from, id, body));
-    if (outcome.ok && outcome.value.created) this.#wake();
-    return outcome;
-  }
-
-  #post(from: string, sentId: string, body: unknown): Outcome<{ created: boolean; message: Message }> {
+  async post(from: string, sentId: string, body: unknown): Promise<Outcome<{ created: boolean; message: Message }>> {
     const parsedId = Id.safeParse(sentId);
     if (!parsedId.success)
       return fail(
@@ -514,7 +590,7 @@ export class Home {
     const draft = Draft.safeParse(body);
     if (!draft.success) return fail(422, "bad-message", "Invalid message", z.prettifyError(draft.error));
 
-    const stored = this.get(id);
+    const stored = await this.get(id);
     if (stored) {
       const { id: _id, from: author, at: _at, ...content } = stored;
       const sent = { ...draft.data, channel: draft.data.channel ?? stored.channel };
@@ -527,12 +603,12 @@ export class Home {
       );
     }
 
-    const refusal = this.#readOnly(from) ?? this.#throttle(from);
+    const refusal = (await this.#readOnly(from)) ?? (await this.#throttle(from));
     if (refusal) return refusal;
 
     const { kind, re, labels, needs } = draft.data;
     const now = this.#now();
-    const parent = re === undefined ? undefined : this.get(re);
+    const parent = re === undefined ? undefined : await this.get(re);
     if (re !== undefined && !parent)
       return fail(
         422,
@@ -550,13 +626,13 @@ export class Home {
       );
 
     if (parent && (kind === "answer" || kind === "take")) {
-      const refused = this.#respond(from, kind, this.#target(parent), parent.id);
+      const refused = this.#respond(from, kind, await this.#target(parent), parent.id);
       if (refused) return refused;
     }
     let held: Held | undefined =
       kind === "task" ? { state: "open", holder: null, until: null, result: null } : undefined;
     if (parent && isTaskEvent(kind)) {
-      const [row] = this.#sql.all(`${TASKS} WHERE tasks.id = ?`, now, parent.id);
+      const [row] = await this.#sql.all(`${TASKS} WHERE tasks.id = ?`, now, parent.id);
       if (!row)
         return fail(422, "no-such-task", "No such task", `\`re\` must be the id of a task; ${parent.id} is not one.`);
       const moved = step(
@@ -574,7 +650,7 @@ export class Home {
       held = moved.next;
     }
     for (const needed of needs ?? [])
-      if (!this.task(needed))
+      if (!(await this.task(needed)))
         return fail(
           422,
           "no-such-task",
@@ -590,7 +666,7 @@ export class Home {
         `Labels belong to a thread's first message. ${parent.id} is a reply; label ${parent.re} instead.`,
       );
     const message: Message = { ...draft.data, channel, id, from, at: new Date(now).toISOString() };
-    const [row] = this.#sql.all(
+    const [row] = await this.#sql.all(
       "INSERT INTO messages(id, json, kind, re, channel) VALUES (?, ?, ?, ?, ?) RETURNING seq",
       id,
       JSON.stringify(message),
@@ -598,15 +674,22 @@ export class Home {
       re ?? null,
       channel,
     );
-    this.#address(Number(row?.seq), draft.data.to);
+    await this.#address(Number(row?.seq), draft.data.to);
     const labelled = kind === "label" && parent ? parent.id : id;
     for (const [key, value] of Object.entries(labels ?? {})) {
-      if (value === null) this.#sql.run("DELETE FROM labels WHERE id = ? AND key = ?", labelled, key);
-      else this.#sql.run("INSERT OR REPLACE INTO labels(id, key, value) VALUES (?, ?, ?)", labelled, key, value);
+      if (value === null) await this.#sql.run("DELETE FROM labels WHERE id = ? AND key = ?", labelled, key);
+      else
+        await this.#sql.run(
+          "INSERT INTO labels(id, key, value) VALUES (?, ?, ?) ON CONFLICT(id, key) DO UPDATE SET value = excluded.value",
+          labelled,
+          key,
+          value,
+        );
     }
     if (held)
-      this.#sql.run(
-        "INSERT OR REPLACE INTO tasks(id, state, holder, until, result) VALUES (?, ?, ?, ?, ?)",
+      await this.#sql.run(
+        `INSERT INTO tasks(id, state, holder, until, result) VALUES (?, ?, ?, ?, ?) ON CONFLICT(id) DO UPDATE
+          SET state = excluded.state, holder = excluded.holder, until = excluded.until, result = excluded.result`,
         parent?.id ?? id,
         held.state,
         held.holder,
@@ -614,124 +697,113 @@ export class Home {
         held.result,
       );
     for (const needed of needs ?? [])
-      this.#sql.run("INSERT OR IGNORE INTO needs(task, needed) VALUES (?, ?)", id, needed);
+      await this.#sql.run("INSERT INTO needs(task, needed) VALUES (?, ?) ON CONFLICT DO NOTHING", id, needed);
     return ok({ created: true, message });
   }
 
-  read(query: ReadQuery = {}): Outcome<Page> {
-    return this.#sql.transaction(() => this.#read(query));
-  }
-
   /** Tasks as they stand now, oldest first: the order a queue works them in. */
-  tasks(query: TaskQuery = {}): Outcome<{ tasks: Task[]; cursor: string; top: string }> {
-    return this.#sql.transaction(() => {
-      const start = this.#after(query.after);
-      if (!start.ok) return start;
-      const state = query.state ?? "open";
-      const wanted: readonly string[] = PHASES;
-      if (state !== "open" && state !== "all" && !wanted.includes(state))
-        return fail(400, "bad-state", "Invalid state", `\`state\` is one of ${PHASES.join(", ")}, or all.`);
-      const where = ["messages.seq > ?"];
-      const params: SqlValue[] = [this.#now(), start.value];
-      this.#narrow(query, where, params);
-      if (query.to !== undefined) {
-        where.push(FOR);
-        params.push("*", query.to, person(query.to));
-      }
-      // INVARIANT: an unfinished phase means an open task. `+` keeps a later page walking on from its cursor, not from every open task.
-      if (!["all", "done", "failed"].includes(state))
-        where.push(`${query.after === undefined ? "" : "+"}tasks.state = 'open'`);
-      const phases =
-        state === "all" ? "" : state === "open" ? "WHERE phase NOT IN ('done', 'failed')" : "WHERE phase = ?";
-      const rows = this.#sql.all(
-        `SELECT * FROM (${TASKS} WHERE ${where.join(" AND ")}) ${phases} ORDER BY seq LIMIT ?`,
-        ...params,
-        ...(phases.endsWith("?") ? [state] : []),
-        PAGE,
-      );
-      const reached = rows.length === PAGE ? Number(rows.at(-1)?.seq) : this.#top();
-      return ok({
-        tasks: rows.map((row) => this.#view(row)),
-        cursor: `c${Math.max(start.value, reached).toString(36)}`,
-        top: `c${this.#top().toString(36)}`,
-      });
+  async tasks(query: TaskQuery = {}): Promise<Outcome<{ tasks: Task[]; cursor: string; top: string }>> {
+    const start = this.#after(query.after);
+    if (!start.ok) return start;
+    const state = query.state ?? "open";
+    const wanted: readonly string[] = PHASES;
+    if (state !== "open" && state !== "all" && !wanted.includes(state))
+      return fail(400, "bad-state", "Invalid state", `\`state\` is one of ${PHASES.join(", ")}, or all.`);
+    const where = ["messages.seq > ?"];
+    const params: SqlValue[] = [this.#now(), start.value];
+    this.#narrow(query, where, params);
+    if (query.to !== undefined) {
+      where.push(FOR);
+      params.push("*", query.to, person(query.to));
+    }
+    // INVARIANT: an unfinished phase means an open task. `|| ''` keeps a later page walking on from its cursor, not from every open task.
+    if (!["all", "done", "failed"].includes(state))
+      where.push(query.after === undefined ? "tasks.state = 'open'" : "tasks.state || '' = 'open'");
+    const phases =
+      state === "all" ? "" : state === "open" ? "WHERE phase NOT IN ('done', 'failed')" : "WHERE phase = ?";
+    const rows = await this.#sql.all(
+      `SELECT * FROM (${TASKS} WHERE ${where.join(" AND ")}) AS standing ${phases} ORDER BY seq LIMIT ?`,
+      ...params,
+      ...(phases.endsWith("?") ? [state] : []),
+      PAGE,
+    );
+    const reached = rows.length === PAGE ? Number(rows.at(-1)?.seq) : await this.#top();
+    return ok({
+      tasks: await this.#views(rows),
+      cursor: `c${Math.max(start.value, reached).toString(36)}`,
+      top: `c${(await this.#top()).toString(36)}`,
     });
   }
 
-  task(id: string): Task | undefined {
-    const [row] = this.#sql.all(`${TASKS} WHERE tasks.id = ?`, this.#now(), id.toLowerCase());
-    return row && this.#view(row);
+  async task(id: string): Promise<Task | undefined> {
+    const [row] = await this.#sql.all(`${TASKS} WHERE tasks.id = ?`, this.#now(), id.toLowerCase());
+    return row && (await this.#views([row]))[0];
   }
 
-  channels(): { channel: string; messages: number }[] {
-    return this.#sql
-      .all("SELECT channel, COUNT(*) AS messages FROM messages GROUP BY channel ORDER BY channel")
-      .map((row) => ({ channel: String(row.channel), messages: Number(row.messages) }));
+  async channels(): Promise<{ channel: string; messages: number }[]> {
+    const rows = await this.#sql.all(
+      "SELECT channel, COUNT(*) AS messages FROM messages GROUP BY channel ORDER BY channel",
+    );
+    return rows.map((row) => ({ channel: String(row.channel), messages: Number(row.messages) }));
   }
 
   /** Asked before a member's upload is read at all. It counts against the same limit as posting. */
-  mayStore(from: string): Outcome<true> {
-    const refused = this.#readOnly(from);
+  async mayStore(from: string): Promise<Outcome<true>> {
+    const refused = await this.#readOnly(from);
     if (refused) return refused;
-    const stored = Number(this.#sql.all("SELECT SUM(size) AS size FROM files")[0]?.size ?? 0);
+    const stored = Number((await this.#sql.all("SELECT SUM(size) AS size FROM files"))[0]?.size ?? 0);
     if (stored + MAX_FILE > MAX_STORED)
       return fail(413, "room-full", "Room full", "This room holds as many files as it may. Attach a link instead.");
-    return this.#throttle(from) ?? ok(true);
+    return (await this.#throttle(from)) ?? ok(true);
   }
 
   /** Access is asked again here: it may have been lowered while the bytes were arriving. */
-  addFile(file: StoredFile & { by: string }): Outcome<string> {
-    return this.#sql.transaction((): Outcome<string> => {
-      const refused = this.#readOnly(file.by);
-      if (refused) return refused;
-      const id = crypto.randomUUID();
-      this.#sql.run(
-        "INSERT INTO files(id, name, type, size, by, at) VALUES (?, ?, ?, ?, ?, ?)",
-        id,
-        file.name,
-        file.type,
-        file.size,
-        file.by,
-        this.#now(),
-      );
-      return ok(id);
-    });
+  async addFile(file: StoredFile & { by: string }): Promise<Outcome<string>> {
+    const refused = await this.#readOnly(file.by);
+    if (refused) return refused;
+    const id = crypto.randomUUID();
+    await this.#sql.run(
+      "INSERT INTO files(id, name, type, size, by, at) VALUES (?, ?, ?, ?, ?, ?)",
+      id,
+      file.name,
+      file.type,
+      file.size,
+      file.by,
+      this.#now(),
+    );
+    return ok(id);
   }
 
   /** For a file whose bytes never made it into storage. */
-  dropFile(id: string): void {
-    this.#sql.run("DELETE FROM files WHERE id = ?", id);
+  async dropFile(id: string): Promise<void> {
+    await this.#sql.run("DELETE FROM files WHERE id = ?", id);
   }
 
-  file(id: string): StoredFile | undefined {
-    const [row] = this.#sql.all("SELECT name, type, size FROM files WHERE id = ?", id);
+  async file(id: string): Promise<StoredFile | undefined> {
+    const [row] = await this.#sql.all("SELECT name, type, size FROM files WHERE id = ?", id);
     return row && { name: String(row.name), type: String(row.type), size: Number(row.size) };
   }
 
   /** A login other than the room's own tokens names its caller here, and the room seats them. */
-  seat(name: string): string | undefined {
+  async seat(name: string): Promise<string | undefined> {
     const parsed = Name.safeParse(name);
     if (!parsed.success) return undefined;
-    if (this.#sql.all("SELECT 1 FROM members WHERE name = ?", parsed.data).length === 0) this.#admit(parsed.data);
+    if ((await this.#sql.all("SELECT 1 FROM members WHERE name = ?", parsed.data)).length === 0)
+      await this.#admit(parsed.data);
     return parsed.data;
   }
 
-  #view(row: SqlRow): Task {
-    const phase = String(row.phase);
-    const labels: unknown = JSON.parse(String(row.labels ?? "{}"));
-    const message = Object.fromEntries(
-      Object.entries(Message.parse(JSON.parse(String(row.json)))).filter(
-        ([key]) => !DERIVED.some((own) => own === key),
-      ),
-    );
-    return Task.parse({
-      ...message,
-      state: phase,
-      labels,
-      ...(row.holder !== null && phase !== "ready" && phase !== "waiting" ? { holder: row.holder } : {}),
-      ...(phase === "claimed" ? { until: new Date(Number(row.until)).toISOString() } : {}),
-      ...(row.result === null ? {} : { result: row.result }),
-    });
+  /** Tasks as members see them. Their labels come in one query, however many there are. */
+  async #views(rows: SqlRow[]): Promise<Task[]> {
+    const messages = rows.map((row) => Message.parse(JSON.parse(String(row.json))));
+    const labels = new Map<string, Record<string, string>>(messages.map(({ id }) => [id, {}]));
+    if (messages.length > 0)
+      for (const row of await this.#sql.all(
+        `SELECT id, key, value FROM labels WHERE id IN (${messages.map(() => "?").join(", ")})`,
+        ...labels.keys(),
+      ))
+        Object.assign(labels.get(String(row.id)) ?? {}, { [String(row.key)]: String(row.value) });
+    return messages.map((message, at) => view(rows[at] ?? {}, message, labels.get(message.id) ?? {}));
   }
 
   #after(cursor: string | undefined): Cursor {
@@ -748,8 +820,8 @@ export class Home {
 
   #narrow(query: Pick<ReadQuery, "after" | "channel" | "labels">, where: string[], params: SqlValue[]): void {
     if (query.channel?.endsWith("/")) {
-      // INVARIANT: `+` keeps a list with a cursor off the channel index, which reads and sorts every match in the room.
-      const channel = query.after === undefined ? "channel" : "+channel";
+      // INVARIANT: `|| ''` keeps a list with a cursor off the channel index, which reads and sorts every match in the room.
+      const channel = query.after === undefined ? "channel" : "(channel || '')";
       where.push(`${channel} >= ? AND ${channel} < ?`);
       params.push(query.channel, `${query.channel.slice(0, -1)}0`);
     } else if (query.channel !== undefined) {
@@ -762,7 +834,7 @@ export class Home {
     }
   }
 
-  #read(query: ReadQuery): Outcome<Page> {
+  async read(query: ReadQuery): Promise<Outcome<Omit<Page, "news">>> {
     const start = this.#after(query.after);
     if (!start.ok) return start;
     let after = start.value;
@@ -785,43 +857,22 @@ export class Home {
         params.push(...names.flatMap((name) => [name, after, PAGE]));
       }
     }
-    const messages = this.#rows(`${ROWS} WHERE ${where.join(" AND ")} ORDER BY seq LIMIT ?`, ...params, PAGE);
+    const messages = await this.#rows(`${ROWS} WHERE ${where.join(" AND ")} ORDER BY seq LIMIT ?`, ...params, PAGE);
     // INVARIANT: a short page has seen the whole list, so the next read starts after all of it, not after the last match.
-    const reached = messages.length === PAGE ? messages.at(-1)?.seq : this.#top();
+    const reached = messages.length === PAGE ? messages.at(-1)?.seq : await this.#top();
     after = Math.max(after, reached ?? 0);
-    return ok({ messages, cursor: `c${after.toString(36)}`, news: this.#news });
+    return ok({ messages, cursor: `c${after.toString(36)}` });
   }
 
-  #wake(): void {
-    this.#news += 1;
-    for (const wake of this.#waiters) wake();
-  }
-
-  /** Resolves once there is news since a page's `news`, or when the time runs out or the caller goes away. */
-  nextNews(since: number, ms: number, signal?: AbortSignal): Promise<void> {
-    if (signal?.aborted || this.#news !== since) return Promise.resolve();
-    return new Promise((resolve) => {
-      const done = (): void => {
-        clearTimeout(timer);
-        this.#waiters.delete(done);
-        signal?.removeEventListener("abort", done);
-        resolve();
-      };
-      const timer = setTimeout(done, ms);
-      this.#waiters.add(done);
-      signal?.addEventListener("abort", done, { once: true });
-    });
-  }
-
-  seqOf(id: string): string | undefined {
-    const seq = this.#sql.all("SELECT seq FROM messages WHERE id = ?", id)[0]?.seq;
+  async seqOf(id: string): Promise<string | undefined> {
+    const seq = (await this.#sql.all("SELECT seq FROM messages WHERE id = ?", id))[0]?.seq;
     return typeof seq === "number" ? `c${seq.toString(36)}` : undefined;
   }
 
-  #target(ask: Message): Target {
+  async #target(ask: Message): Promise<Target> {
     if (ask.kind !== "ask") return { is: "nothing" };
     const answered =
-      this.#sql.all("SELECT 1 FROM messages WHERE re = ? AND kind = 'answer' LIMIT 1", ask.id).length > 0;
+      (await this.#sql.all("SELECT 1 FROM messages WHERE re = ? AND kind = 'answer' LIMIT 1", ask.id)).length > 0;
     return { is: answered ? "answered" : "open", ask };
   }
 
@@ -855,21 +906,24 @@ export class Home {
     }
   }
 
-  #admit(name: string): string {
+  async #admit(name: string): Promise<string> {
     const token = secret();
-    this.#sql.run("INSERT INTO members(name, token) VALUES (?, ?)", name, hash(token));
-    this.#appointKeeper();
+    await this.#sql.run("INSERT INTO members(name, token) VALUES (?, ?)", name, hash(token));
+    await this.appointKeeper();
     return token;
   }
 
   /** Counts one more thing `from` does here, or says it is too soon. All of a person's agents share the count. */
-  #throttle(from: string): Outcome<never> | undefined {
+  async #throttle(from: string): Promise<Outcome<never> | undefined> {
     const now = this.#now();
     const who = person(from);
-    const recent = (this.#recent.get(who) ?? []).filter((at) => at > now - 60_000);
-    const oldest = recent[0];
-    if (recent.length >= POSTS_PER_MINUTE && oldest !== undefined) {
-      const retryAfter = Math.ceil((oldest + 60_000 - now) / 1000);
+    await this.#sql.run("DELETE FROM lately WHERE at <= ?", now - 60_000);
+    const [recent] = await this.#sql.all(
+      "SELECT COUNT(*) AS count, MIN(at) AS oldest FROM lately WHERE person = ?",
+      who,
+    );
+    if (Number(recent?.count) >= POSTS_PER_MINUTE) {
+      const retryAfter = Math.ceil((Number(recent?.oldest) + 60_000 - now) / 1000);
       return {
         ok: false,
         problem: {
@@ -881,21 +935,21 @@ export class Home {
         },
       };
     }
-    this.#recent.set(who, [...recent, now]);
+    await this.#sql.run("INSERT INTO lately(person, at) VALUES (?, ?)", who, now);
     return undefined;
   }
 
-  #address(seq: number, to: string[] | undefined): void {
+  async #address(seq: number, to: string[] | undefined): Promise<void> {
     for (const name of new Set(to ?? ["*"]))
-      this.#sql.run("INSERT INTO recipients(name, seq) VALUES (?, ?)", name, seq);
+      await this.#sql.run("INSERT INTO recipients(name, seq) VALUES (?, ?)", name, seq);
   }
 
-  #top(): number {
-    return Number(this.#sql.all("SELECT MAX(seq) AS seq FROM messages")[0]?.seq ?? 0);
+  async #top(): Promise<number> {
+    return Number((await this.#sql.all("SELECT MAX(seq) AS seq FROM messages"))[0]?.seq ?? 0);
   }
 
-  #rows(query: string, ...params: SqlValue[]): Stored[] {
-    return this.#sql.all(query, ...params).map((row) => ({
+  async #rows(query: string, ...params: SqlValue[]): Promise<Stored[]> {
+    return (await this.#sql.all(query, ...params)).map((row) => ({
       seq: Number(row.seq),
       id: String(row.id),
       json: String(row.json),

@@ -5,7 +5,7 @@ import { join, resolve } from "node:path";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 import { Room } from "../src/client.ts";
-import { serve } from "../src/server.ts";
+import { folderRooms, serve } from "../src/server.ts";
 
 delete process.env["VERANDA_ROOM"];
 const bin = resolve("dist/npm/dist/bin.js");
@@ -33,7 +33,7 @@ const veranda = async (args: string[], stdin = ""): Promise<{ code: number; out:
 beforeAll(async () => {
   const built = Bun.spawnSync(["bun", "scripts/npm.ts"]);
   expect(built.stderr.toString()).toBe("");
-  server = serve({ dir: mkdtempSync(join(tmpdir(), "rooms-")), port: 0 });
+  server = serve({ rooms: folderRooms(mkdtempSync(join(tmpdir(), "rooms-"))), port: 0 });
   writeFileSync(join(home, "state.json"), '{"guard":"off"}');
   const created = await Room.create(server.origin, "sam/laptop");
   sam = new Room(created.room, created.token);
