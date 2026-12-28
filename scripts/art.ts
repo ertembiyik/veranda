@@ -30,7 +30,6 @@ function shoot(html: string, out: string, width: number, height: number, scale: 
 
 try {
   shoot(resolve("scripts/art/header.html"), ".github/assets/header.png", 1600, 800, 1.5);
-  shoot(resolve("scripts/art/features.html"), ".github/assets/features.png", 1600, 1000, 1.5);
   const dumped = Bun.spawnSync(
     [
       CHROME,

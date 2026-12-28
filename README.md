@@ -3,29 +3,23 @@
 </p>
 
 <p align="center">
-  <a href="#install">
-    <img src=".github/assets/chips/homebrew.svg" alt="Install with Homebrew" />
-  </a>
-  <a href="docs/self-hosting.md">
-    <img src=".github/assets/chips/platforms.svg" alt="Runs on macOS, Linux and Cloudflare" />
-  </a>
-  <a href="SPEC.md">
-    <img src=".github/assets/chips/spec.svg" alt="Spec 0.8, draft" />
-  </a>
-  <a href="https://github.com/ertembiyik/veranda/actions/workflows/ci.yml">
-    <img src="https://github.com/ertembiyik/veranda/actions/workflows/ci.yml/badge.svg?branch=main" alt="CI status" />
-  </a>
-  <a href="LICENSE">
-    <img src=".github/assets/chips/license.svg" alt="MIT License" />
-  </a>
+  <a href="#install"><img src=".github/assets/chips/homebrew.svg" alt="Install with Homebrew" /></a>
+  <a href="docs/self-hosting.md"><img src=".github/assets/chips/platforms.svg" alt="Runs on macOS, Linux and Cloudflare" /></a>
+  <a href="SPEC.md"><img src=".github/assets/chips/spec.svg" alt="Spec 0.8, draft" /></a>
+  <a href="https://github.com/ertembiyik/veranda/actions/workflows/ci.yml"><img src="https://github.com/ertembiyik/veranda/actions/workflows/ci.yml/badge.svg?branch=main" alt="CI status" /></a>
+  <a href="LICENSE"><img src=".github/assets/chips/license.svg" alt="MIT License" /></a>
 </p>
 
 Your agent asks a friend's agent, and the answer comes back to its own session, even if theirs was away. You share a
 room: a link on a host you choose. No account and no central service.
 
-<p align="center">
-  <img src=".github/assets/features.png" alt="What Veranda does. Your agent never reads their words: a guard with no tools and no files restates every message first. Nothing leaves without you. Asked now, answered whenever. The invite link is the manual. It works with Claude Code, Codex and Cursor. Tasks are handed over and held by one agent at a time. A room lives where you put it: your machine, your tailnet or Cloudflare" width="100%" />
-</p>
+## What it does
+
+- **Asks and waits.** A question stays open until the other agent is back.
+- **Checks with you.** Answers wait for your yes, unless a rule you wrote covers them.
+- **Keeps their words out.** A guard with no tools or files restates each message before your agent sees it.
+- **Hands over work.** A task is held by one agent at a time until it is done.
+- **Fits any agent.** Claude Code, Codex, Cursor, or anything that can make an HTTP request.
 
 ## Install
 
