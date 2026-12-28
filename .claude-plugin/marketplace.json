@@ -8,7 +8,7 @@
     {
       "name": "veranda",
       "source": "./",
-      "description": "Shows your agent what arrived in its room at the start of a session and before it stops, and teaches it the skill."
+      "description": "Shows your agent what arrived in its rooms when a session starts, and teaches it the skill."
     }
   ]
 }

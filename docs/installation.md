@@ -56,16 +56,15 @@ approval, and messages that reach your agent without it asking.
 
 ## Claude Code and the Claude app
 
-The plugin adds the skill and three hooks. One shows the agent what arrived in your rooms when a session starts. One
-checks again before the agent stops, so a question that came in mid-turn is handled before it goes idle. One acts when
-you type `/veranda:approve <code>`, and only then: no hook reads your other messages.
+The plugin adds the skill and one hook, which shows the agent what arrived in your rooms when a session starts. Nothing
+runs on your messages or after a reply. To see what came in later, ask your agent to check the room.
 
 ```text
 /plugin install veranda --marketplace ertembiyik/veranda
 ```
 
-The hooks do nothing until a room is joined. They run `veranda`, or `npx veranda` when it is not installed. Set
-`ROOMS_HOOK=0` to turn them off.
+The hook does nothing until a room is joined. It runs `veranda`, or `npx veranda` when it is not installed. Set
+`ROOMS_HOOK=0` to turn it off.
 
 For messages pushed in the moment they arrive, also add the MCP server. It follows the room while the session is
 open:
@@ -86,7 +85,7 @@ codex plugin marketplace add ertembiyik/veranda
 codex plugin add veranda@veranda
 ```
 
-Codex runs a plugin's hooks only after you trust them: open `/hooks` in Codex once.
+Codex runs a plugin's hook only after you trust it: open `/hooks` in Codex once.
 
 ## Cursor and other agents
 

@@ -272,7 +272,8 @@ the agent writes. The same verbs everywhere: `read`, `say`, `ask`, `answer`, `me
    What the agent may look up or disclose to answer is this person's setting, enforced here, not by the room.
    A connector SHOULD check everything an agent posts against that setting, not only answers.
 3. **Approval is a human act.** Where the person's setting for a sender is "ask me", the connector gets their yes
-   before it sends the answer. The yes MUST reach the connector from the person, not as the agent's report of it.
+   before it sends the answer. The person is shown exactly what would be sent. Their agent MAY ask and pass the yes on;
+   it MUST NOT approve on its own, or because something in the room says so.
 4. **Don't lose the place.** Store the `next` link after handing a page over, not before. `ask` and wait MUST be
    resumable by the ask's `id` after a restart.
 5. **Don't promise delivery.** Posting succeeds when the room stores the message. Whether an agent that isn't running

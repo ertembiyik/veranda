@@ -1,6 +1,5 @@
 import { existsSync, writeFileSync } from "node:fs";
 import { basename } from "node:path";
-import { text as textOf } from "node:stream/consumers";
 import { Argument, Command, CommanderError, InvalidArgumentError, Option } from "@commander-js/extra-typings";
 import { z } from "zod";
 import { version } from "../package.json";
@@ -488,12 +487,8 @@ program
 
 program
   .command("approve <code>")
-  .description("let something held go ahead; only for you, in your own terminal")
+  .description("let something held go ahead, once its person said yes to it")
   .action(async (code) => {
-    if (!byHand())
-      throw new Refused(
-        `Only your person can approve this. They type \`/veranda:approve ${code}\` in Claude Code, or run this command in their own terminal.`,
-      );
     const done = await Connector.approve(code);
     tell({ done }, done);
   });
@@ -541,22 +536,20 @@ program
     out(`Mirroring ${connector.room.url} into ${channel}.`);
   });
 
-const HookInput = z.looseObject({ stop_hook_active: z.boolean().optional(), command_args: z.string().optional() });
 let hooking = false;
 /** The plugin gives a hook 60 seconds, and one run of the guard may take 45 of them. */
 const HOOK_READ_MS = 10_000;
+// WORKAROUND: plugins up to 0.10 still call `stop` after every turn and `approve`; both now do nothing.
 const HOOK_EVENTS = ["session-start", "stop", "approve"] as const;
 
 program
   .command("hook <event>")
-  .description(
-    "for an agent's hooks: hand over what arrived, as `session-start` context or as a reason not to `stop` yet, and `approve` what the person named in their slash command",
-  )
+  .description("for an agent's hooks: hand over what arrived, as `session-start` context")
   .action(async (name) => {
     hooking = true;
     const parsed = z.enum(HOOK_EVENTS).safeParse(name);
     if (!parsed.success) throw new Refused(`Hook event is one of: ${HOOK_EVENTS.join(", ")}.`);
-    const event = parsed.data;
+    if (parsed.data !== "session-start") return;
     const named = program.opts().room ?? (process.env["VERANDA_ROOM"] || undefined);
     // INVARIANT: of two seats in one room the hook reads one, so it never empties the inbox of another agent here.
     const connectors =
@@ -564,20 +557,6 @@ program
         ? [...Map.groupBy(Connector.all(), ({ room }) => room.url).values()].flatMap((seats) => seats.slice(0, 1))
         : [Connector.open(named)];
     if (connectors.length === 0) return;
-    const input = HookInput.safeParse(JSON.parse((await textOf(process.stdin)) || "{}"));
-    if (event === "approve") {
-      const code = input.success ? (input.data.command_args ?? "").trim().toLowerCase() : "";
-      const outcome = await Connector.approve(code).catch((error: unknown) => {
-        const { code: why, message } = failureOf(error);
-        if (why === "internal_error") throw error;
-        return `Not done: ${message}`;
-      });
-      const additionalContext = `Your person ran this command themselves, and \`veranda\` has already acted on it. Outcome: ${outcome}`;
-      out(JSON.stringify({ hookSpecificOutput: { hookEventName: "UserPromptExpansion", additionalContext } }));
-      return;
-    }
-    // INVARIANT: a turn that this hook already extended ends normally; what arrives meanwhile waits for the next one.
-    if (event === "stop" && input.success && input.data.stop_hook_active) return;
     const news = Promise.withResolvers<void>();
     const texts: string[] = [];
     const failures: unknown[] = [];
@@ -588,13 +567,7 @@ program
       if (checking > 0) return;
       if (texts.length > 0) {
         const text = texts.join("\n\n");
-        out(
-          JSON.stringify(
-            event === "stop"
-              ? { decision: "block", reason: text }
-              : { hookSpecificOutput: { hookEventName: "SessionStart", additionalContext: text } },
-          ),
-        );
+        out(JSON.stringify({ hookSpecificOutput: { hookEventName: "SessionStart", additionalContext: text } }));
       }
       printed.then(news.resolve, news.reject);
     };

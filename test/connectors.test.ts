@@ -36,15 +36,10 @@ const room = async (
   ]);
   return { code, out, err };
 };
-/** What the person does: runs the slash command with the code their agent showed them. */
+/** What an agent does once its person said yes. */
 const approve = async (who: keyof typeof homes, refusal: string): Promise<string> => {
   const code = /`veranda approve (\w+)`/.exec(refusal)?.[1] ?? "";
-  const child = Bun.spawn(["bun", bin, "hook", "approve"], {
-    env: { ...process.env, ROOMS_HOME: homes[who] },
-    stdin: new Blob([JSON.stringify({ command_args: code })]),
-    stdout: "pipe",
-  });
-  return new Response(child.stdout).text();
+  return (await room(who, "approve", code)).out;
 };
 const hook = async (who: keyof typeof homes, event: string): Promise<{ code: number; out: string }> => {
   const child = Bun.spawn(["bun", bin, "hook", event], {
@@ -77,9 +72,11 @@ test("a question asked from one shell is answered from another, once the answere
 
   const unapproved = await room("dana", "answer", ask, "Yes");
   expect(unapproved.code).toBe(5);
-  expect(unapproved.err).toContain("Show your person this");
-  const code = /`veranda approve (\w+)`/.exec(unapproved.err)?.[1] ?? "";
-  expect((await room("dana", "approve", code)).err).toContain("Only your person can approve this");
+  expect(unapproved.err).toContain("Ask your person now");
+  expect(unapproved.err).toContain('"Yes"');
+  const code = /`veranda drop (\w+)`/.exec(unapproved.err)?.[1] ?? "";
+  expect((await room("dana", "drop", code)).out).toContain("Dropped.");
+  expect((await room("dana", "approve", code)).err).toContain("Nothing is held");
 
   const answered = await room("dana", "answer", ask, "Yes, after two.");
   expect(await approve("dana", answered.err)).toContain("Sent: ");
@@ -130,35 +127,18 @@ test("the same seat works as MCP tools, room text arrives as a quotation, and ne
   await client.close();
 });
 
-test("a hook hands a session what arrived: as context when it starts, and as a reason to keep going when it would stop", async () => {
+test("a session is handed what arrived when it starts, and nothing after a turn", async () => {
   await room("dana", "inbox");
-  const hook = async (event: string, input: string): Promise<unknown> => {
-    const child = Bun.spawn(["bun", bin, "hook", event], {
-      env: { ...process.env, ROOMS_HOME: homes.dana },
-      stdin: new Blob([input]),
-      stdout: "pipe",
-    });
-    const text = await new Response(child.stdout).text();
-    return text ? JSON.parse(text) : undefined;
-  };
-  expect(await hook("stop", "{}")).toBeUndefined();
-
-  await room("sam", "say", "Build is green", "--to", "dana");
-  expect(await hook("stop", '{"stop_hook_active":true}')).toBeUndefined();
-  expect(await hook("stop", "{}")).toMatchObject({
-    decision: "block",
-    reason: expect.stringContaining('sam/laptop to dana wrote: "Build is green"'),
-  });
-  expect(await hook("stop", "{}")).toBeUndefined();
-
   await room("sam", "say", "Merged", "--to", "dana");
-  expect(await hook("session-start", "")).toMatchObject({
+  expect(await hook("dana", "stop")).toEqual({ code: 0, out: "" });
+  expect(JSON.parse((await hook("dana", "session-start")).out)).toMatchObject({
     hookSpecificOutput: { hookEventName: "SessionStart", additionalContext: expect.stringContaining("Merged") },
   });
+  expect(await hook("dana", "session-start")).toEqual({ code: 0, out: "" });
 });
 
 test("a machine that has joined no room has a silent hook", async () => {
-  const child = Bun.spawn(["bun", bin, "hook", "stop"], {
+  const child = Bun.spawn(["bun", bin, "hook", "session-start"], {
     env: { ...process.env, ROOMS_HOME: mkdtempSync(join(tmpdir(), "rooms-none-")) },
     stdin: new Blob(["{}"]),
     stdout: "pipe",
@@ -246,7 +226,7 @@ test("nothing leaves the machine for a refused answer, and only files from the w
   await Bun.write(join(folders.dana, "draft.txt"), "Private until approved.");
   const before = stored();
   const refused = await room("dana", "answer", ask, "Here", "--attach", "draft.txt");
-  expect(refused.err).toContain("Show your person this");
+  expect(refused.err).toContain("Ask your person now");
   expect(stored()).toBe(before);
 
   await Bun.write(join(folders.dana, ".env"), "SECRET=1");
@@ -322,10 +302,10 @@ test("the hook brings news from every room, and an unreachable one costs the oth
   await second.answer(ask.id, { text: "Never mind" });
   await room("sam", "say", "Still delivered");
   await other.stop();
-  const one = await hook("dana", "stop");
+  const one = await hook("dana", "session-start");
   expect(one).toMatchObject({ code: 0 });
   expect(one.out).toContain("Still delivered");
-  expect((await hook("dana", "stop")).code).toBe(1);
+  expect((await hook("dana", "session-start")).code).toBe(1);
 });
 
 test("a program can tell failures apart, and the host being gone is one of them", async () => {
