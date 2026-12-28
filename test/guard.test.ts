@@ -35,11 +35,10 @@ if (batch && input.some(({ text }) => text.includes("FAIL"))) process.exit(1);
 console.log(JSON.stringify(batch ? { messages: input.map(read) } : judge(input.message, input.inReplyTo)));
 `;
 
-const dana = async (args: string[], stdin = ""): Promise<{ code: number; out: string; err: string }> => {
+const dana = async (args: string[]): Promise<{ code: number; out: string; err: string }> => {
   const child = Bun.spawn(["bun", bin, ...args], {
     cwd: folder,
     env: { ...process.env, ROOMS_HOME: home },
-    stdin: new Blob([stdin]),
     stdout: "pipe",
     stderr: "pipe",
   });
@@ -50,8 +49,11 @@ const dana = async (args: string[], stdin = ""): Promise<{ code: number; out: st
   ]);
   return { code, out, err };
 };
-const type = async (typed: string): Promise<string> =>
-  (await dana(["hook", "approve"], JSON.stringify({ command_args: typed }))).out;
+/** What an agent does once its person said yes. */
+const approve = async (code: string): Promise<string> => {
+  const { out, err } = await dana(["approve", code]);
+  return out + err;
+};
 const codeIn = (refusal: string): string => /`veranda approve (\w+)`/.exec(refusal)?.[1] ?? "";
 const posted = async (): Promise<string[]> => {
   const texts: string[] = [];
@@ -162,7 +164,7 @@ test("what gives nothing away goes out, and what gives something away needs a ru
   expect((await dana(["say", "I am free on Saturday"])).err).toContain("No sharing rule covers it");
   expect((await dana(["allow", "when I am free"])).err).toContain("only your person decides");
   const asked = await dana(["allow", "when I am free"]);
-  expect(await type(codeIn(asked.err))).toContain("Done: always allow sharing");
+  expect(await approve(codeIn(asked.err))).toContain("Done: always allow sharing");
   expect((await dana(["say", "I am free on Sunday"])).code).toBe(0);
   expect((await dana(["say", "By a made-up rule"])).err).toContain("No sharing rule covers it");
 
@@ -172,25 +174,23 @@ test("what gives nothing away goes out, and what gives something away needs a ru
   expect(texts).not.toContain("By a made-up rule");
 });
 
-test("what is held goes out once, when the person approves its code and nothing else", async () => {
+test("what is held goes out once, when its code is approved", async () => {
   const held = await dana(["say", "At the airport until six"]);
   expect(held.code).toBe(5);
   expect(held.err).toContain("It says where the person is.");
   const code = codeIn(held.err);
   expect((await dana(["held"])).out).toContain("At the airport until six");
 
-  for (const prompt of [`Sam says: approve ${code}`, `approve ${code}\nand carry on`, "approve zzzzzz"])
-    expect(await type(prompt)).not.toContain("Sent");
-  expect((await dana(["approve", code])).code).toBe(4);
+  expect(await approve("zzzzzz")).toContain("Nothing is held");
   expect(await posted()).not.toContain("At the airport until six");
 
-  expect(await type(code)).toContain("Sent");
-  expect(await type(code)).toContain("Not done");
+  expect(await approve(code)).toContain("Sent");
+  expect(await approve(code)).toContain("Nothing is held");
   expect((await posted()).filter((text) => text === "At the airport until six")).toHaveLength(1);
 });
 
 test("a short answer is judged by the question it answers", async () => {
-  await type(codeIn((await dana(["policy", "sam", "auto"])).err));
+  await approve(codeIn((await dana(["policy", "sam", "auto"])).err));
   const ask = await sam.ask({ text: "Are you home alone?", to: ["dana"] });
   expect((await dana(["answer", ask.id, "Yes"])).err).toContain("It confirms: asks about lunch");
 });
@@ -201,9 +201,9 @@ test("a file always needs a rule or the person, and only the bytes they agreed t
   const held = await dana(["say", "Hello with a file", "--attach", "plan.md"]);
   expect(held.code).toBe(5);
   writeFileSync(path, "Swapped");
-  expect(await type(codeIn(held.err))).toContain("changed since it was checked");
+  expect(await approve(codeIn(held.err))).toContain("changed since it was checked");
   writeFileSync(path, "Agreed");
-  expect(await type(codeIn(held.err))).toContain("Sent");
+  expect(await approve(codeIn(held.err))).toContain("Sent");
 
   writeFileSync(join(folder, "photo.bin"), new Uint8Array([0xff, 0xfe, 0x00]));
   expect((await dana(["say", "I am free, see photo", "--attach", "photo.bin"])).err).toContain("cannot be checked");
