@@ -1,7 +1,7 @@
 import pg from "pg";
 import { z } from "zod";
 import { Home } from "./home.ts";
-import type { Blobs, Rooms, Sql, SqlRow, Store } from "./store.ts";
+import type { Blobs, Rooms, Sql, SqlRow, SqlValue, Store } from "./store.ts";
 import { kept } from "./store.ts";
 
 /** Someone waiting hears about another process's message this soon. */
@@ -24,6 +24,21 @@ const numbered = (query: string): string => {
 const schemaOf = (id: string): string | undefined =>
   /^[\w-]+$/.test(id) && id.length <= MAX_ID ? `room_${id}` : undefined;
 
+// WORKAROUND: Postgres text cannot hold a NUL, and SQLite's can.
+const storable = (value: SqlValue): SqlValue => (typeof value === "string" ? value.replaceAll("\0", "\uFFFD") : value);
+
+/** A connection with a transaction begun on it. */
+const begun = async (pool: pg.Pool, begin: string): Promise<pg.PoolClient> => {
+  const client = await pool.connect();
+  try {
+    await client.query(begin);
+    return client;
+  } catch (error) {
+    client.release(true);
+    throw error;
+  }
+};
+
 const storeIn = (pool: pg.Pool, schema: string): Store => {
   // INVARIANT: queries name tables without a schema, so they only ever see the one room set here.
   // INVARIANT: `SET LOCAL` ends with the transaction, which is what a connection pooler needs.
@@ -35,14 +50,14 @@ const storeIn = (pool: pg.Pool, schema: string): Store => {
     dialect: "postgres",
     lookAgainMs: LOOK_AGAIN_MS,
     transaction: async (mode, work) => {
-      const client = await pool.connect();
+      // INVARIANT: only the beginning is tried twice: a kept connection may have died while nobody used it, and no work was done.
+      const client = await begun(pool, begin[mode]).catch(() => begun(pool, begin[mode]));
       const sql: Sql = {
-        run: async (query, ...params) => void (await client.query(numbered(query), params)),
-        all: async (query, ...params) => (await client.query<SqlRow>(numbered(query), params)).rows,
+        run: async (query, ...params) => void (await client.query(numbered(query), params.map(storable))),
+        all: async (query, ...params) => (await client.query<SqlRow>(numbered(query), params.map(storable))).rows,
       };
       let done = false;
       try {
-        await client.query(begin[mode]);
         const value = await work(sql);
         await client.query("COMMIT");
         done = true;
@@ -88,8 +103,9 @@ const databaseBlobs = (pool: pg.Pool): Blobs => {
 /** Every room in one Postgres database, each in a schema of its own. Any number of processes may share it. */
 export const postgresRooms = (url: string, blobs?: Blobs): Rooms => {
   const pool = new pg.Pool({ connectionString: url, types, max: 10 });
-  // WORKAROUND: a connection the server closes while idle emits here, and with no listener that ends the process.
+  // WORKAROUND: a lost connection emits an error, on the pool when idle and on itself in use; with no listener the process ends.
   pool.on("error", () => undefined);
+  pool.on("connect", (client) => void client.on("error", () => undefined));
   const home = kept(async (id, opening) => {
     const schema = schemaOf(id);
     if (schema === undefined) return undefined;

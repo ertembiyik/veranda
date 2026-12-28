@@ -37,6 +37,13 @@ const fail = (status: Problem["status"], type: string, title: string, detail: st
   ok: false,
   problem: { status, type: `urn:rooms:problem:${type}`, title, detail },
 });
+/** For a caller who was removed while their request was still arriving or waiting. */
+export const GONE: Problem = {
+  status: 401,
+  type: "urn:rooms:problem:no-token",
+  title: "Token needed",
+  detail: "You are no longer in this room.",
+};
 const noSuchMember = (): Outcome<never> =>
   fail(404, "no-such-member", "No such member", "Nobody here has that name. GET /members lists them.");
 
@@ -205,7 +212,9 @@ export class Home {
     return outcome;
   }
 
-  seat(name: string): Promise<string | undefined> {
+  async seat(name: string): Promise<string | undefined> {
+    // INVARIANT: a caller who has a seat is only looked up: a login names them on every request and after every wait.
+    if (await this.#read((room) => room.seated(name))) return name;
     return this.#write((room) => room.seat(name));
   }
 
@@ -313,7 +322,7 @@ class Rules {
   /** What someone in the room makes: an invite for someone new, or with `mine` for one more agent of theirs. */
   async inviteBy(from: string, options: { mine: boolean; access: Grant }): Promise<Outcome<string>> {
     return (
-      (await this.#readOnly(from)) ??
+      (await this.#mayNotAdd(from)) ??
       (await this.#throttle(from)) ??
       ok(await this.#invite(options.mine ? person(from) : undefined, options.access))
     );
@@ -347,6 +356,7 @@ class Rules {
    * unused invites, which it may have been used to make. A member who sends the new token cannot lose it with the reply.
    */
   async renewToken(name: string, chosen?: string): Promise<Outcome<string>> {
+    if (!(await this.seated(name))) return { ok: false, problem: GONE };
     if (chosen !== undefined && !/^[\w-]{43,200}$/.test(chosen))
       return fail(422, "weak-token", "Weak token", "A token is 43 to 200 random letters, digits, - or _.");
     const token = chosen ?? secret();
@@ -376,8 +386,16 @@ class Rules {
     return typeof person === "string" ? person : undefined;
   }
 
-  /** Why `from` may not add anything here, if they may not. */
-  async #readOnly(from: string): Promise<Outcome<never> | undefined> {
+  async seated(name: string): Promise<boolean> {
+    return (await this.#sql.all("SELECT 1 FROM members WHERE name = ?", name)).length > 0;
+  }
+
+  /**
+   * Why `from` may not add anything here, if they may not.
+   * SAFETY: asked in the transaction that adds it. Who is calling was settled in an earlier one, and they may have been removed since.
+   */
+  async #mayNotAdd(from: string): Promise<Outcome<never> | undefined> {
+    if (!(await this.seated(from))) return { ok: false, problem: GONE };
     if ((await this.access(from)) !== "read") return undefined;
     return fail(
       403,
@@ -389,6 +407,7 @@ class Rules {
 
   /** The admin decides what everyone else may do. Lowering it ends unused invites: that person may have made some. */
   async setAccess(by: string, target: string, access: Grant): Promise<Outcome<{ name: string; access: Access }>> {
+    if (!(await this.seated(by))) return { ok: false, problem: GONE };
     const keeper = await this.#keeper();
     if (person(by) !== keeper)
       return fail(403, "not-admin", "Not the admin", `Only \`${keeper}\`, this room's admin, changes access.`);
@@ -414,6 +433,7 @@ class Rules {
    * the admin removes anyone. What they wrote stays, and unused invites end: a removed member may hold some.
    */
   async remove(by: string, target: string): Promise<Outcome<{ removed: string[] }>> {
+    if (!(await this.seated(by))) return { ok: false, problem: GONE };
     const members = await this.members();
     const removed = members.map(({ name }) => name).filter((name) => addresses(target, name));
     const keeper = await this.#keeper();
@@ -517,6 +537,7 @@ class Rules {
         : undefined;
 
     if (input.sponsor !== undefined) {
+      if (!names.includes(input.sponsor)) return { ok: false, problem: GONE };
       if (person(input.sponsor) !== person(name)) {
         return fail(
           403,
@@ -603,7 +624,7 @@ class Rules {
       );
     }
 
-    const refusal = (await this.#readOnly(from)) ?? (await this.#throttle(from));
+    const refusal = (await this.#mayNotAdd(from)) ?? (await this.#throttle(from));
     if (refusal) return refusal;
 
     const { kind, re, labels, needs } = draft.data;
@@ -749,7 +770,7 @@ class Rules {
 
   /** Asked before a member's upload is read at all. It counts against the same limit as posting. */
   async mayStore(from: string): Promise<Outcome<true>> {
-    const refused = await this.#readOnly(from);
+    const refused = await this.#mayNotAdd(from);
     if (refused) return refused;
     const stored = Number((await this.#sql.all("SELECT SUM(size) AS size FROM files"))[0]?.size ?? 0);
     if (stored + MAX_FILE > MAX_STORED)
@@ -759,7 +780,7 @@ class Rules {
 
   /** Access is asked again here: it may have been lowered while the bytes were arriving. */
   async addFile(file: StoredFile & { by: string }): Promise<Outcome<string>> {
-    const refused = await this.#readOnly(file.by);
+    const refused = await this.#mayNotAdd(file.by);
     if (refused) return refused;
     const id = crypto.randomUUID();
     await this.#sql.run(
@@ -788,8 +809,7 @@ class Rules {
   async seat(name: string): Promise<string | undefined> {
     const parsed = Name.safeParse(name);
     if (!parsed.success) return undefined;
-    if ((await this.#sql.all("SELECT 1 FROM members WHERE name = ?", parsed.data)).length === 0)
-      await this.#admit(parsed.data);
+    if (!(await this.seated(parsed.data))) await this.#admit(parsed.data);
     return parsed.data;
   }
 

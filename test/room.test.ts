@@ -2,6 +2,7 @@ import { afterAll, beforeAll, expect, test } from "bun:test";
 import { mkdtempSync, readdirSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import pg from "pg";
 import { z } from "zod";
 import { Room, RoomError } from "../src/client.ts";
 import { postgresRooms } from "../src/postgres.ts";
@@ -193,6 +194,57 @@ test.skipIf(database === undefined)("two hosts on one database are one host to e
   } finally {
     await Promise.all([here.stop(), there.stop()]);
   }
+});
+
+test.skipIf(remote !== undefined)("whoever was removed after their request was let in adds nothing", async () => {
+  const rooms = freshRooms();
+  const home = await rooms.open(`removed${crypto.randomUUID().slice(0, 8)}`);
+  const opened = await home.open("sam/laptop");
+  await home.join({ name: "dana/phone", invite: opened.ok ? opened.value.invite : "" });
+  expect((await home.remove("sam/laptop", "dana")).ok).toBe(true);
+  const late = await Promise.all([
+    home.post("dana/phone", crypto.randomUUID(), { kind: "say", text: "Too late" }),
+    home.inviteBy("dana/phone", { mine: false, access: "write" }),
+    home.join({ name: "dana/back", sponsor: "dana/phone" }),
+    home.renewToken("dana/phone"),
+    home.addFile({ name: "late.txt", type: "text/plain", size: 1, by: "dana/phone" }),
+    home.setAccess("dana/phone", "sam", "read"),
+    home.remove("dana/phone", "dana"),
+  ]);
+  expect(late.filter((outcome) => outcome.ok || outcome.problem.status !== 401)).toEqual([]);
+  expect((await home.members()).map(({ name }) => name)).toEqual(["sam/laptop"]);
+  await rooms.close();
+});
+
+test.skipIf(database === undefined)("a host outlives its database connections", async () => {
+  const rooms = freshRooms();
+  const admin = new pg.Client({ connectionString: database });
+  await admin.connect();
+  try {
+    const home = await rooms.open(`outlives${crypto.randomUUID().slice(0, 8)}`);
+    await home.open("sam/laptop");
+    let cut = 0;
+    // INVARIANT: repeated until a connection is lost in the middle of its work, which is the case that ended the process.
+    for (let round = 0; round < 50 && cut === 0; round += 1) {
+      const busy = Promise.allSettled(Array.from({ length: 200 }, () => home.read()));
+      await admin.query(
+        "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = current_database() AND pid <> pg_backend_pid()",
+      );
+      cut = (await busy).filter(({ status }) => status === "rejected").length;
+    }
+    expect(cut).toBeGreaterThan(0);
+    const post = await home.post("sam/laptop", crypto.randomUUID(), { kind: "say", text: "Still here" });
+    expect(post.ok).toBe(true);
+  } finally {
+    await admin.end();
+    await rooms.close();
+  }
+});
+
+test("a task can be finished with text that holds a NUL", async () => {
+  const task = await ertem.task({ text: "Paste the output" });
+  await ertem.claim(task.id);
+  expect(await refusal(ertem.done(task.id, "before\0after"))).toBe(0);
 });
 
 test("a host with a key opens rooms only for its holders", async () => {

@@ -68,7 +68,10 @@ export class RoomObject {
       this.#home !== undefined ||
       this.#storage.sql.exec("SELECT 1 FROM sqlite_master WHERE name = 'members'").toArray().length > 0;
     if (!opened && !request.headers.has(OPENING)) return noSuchRoom();
-    this.#home ??= this.#open();
+    this.#home ??= this.#open().catch((error: unknown) => {
+      this.#home = undefined;
+      throw error;
+    });
     const home = await this.#home;
     if (!request.headers.has(OPENING) && !(await home.exists())) return noSuchRoom();
     return handleRoom(request, home, `${url.origin}/r/${id}`, { blobs: this.#blobs });

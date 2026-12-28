@@ -23,6 +23,7 @@ writeFileSync(
     launcherType: "Nodejs",
     shouldAddHelpers: false,
     supportsResponseStreaming: true,
+    supportsCancellation: true,
     maxDuration: 300,
   }),
 );

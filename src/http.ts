@@ -1,6 +1,6 @@
 import { z } from "zod";
 import type { Home, Outcome, Page, Problem, ReadQuery, TaskQuery } from "./home.ts";
-import { PAGE, POSTS_PER_MINUTE } from "./home.ts";
+import { GONE, PAGE, POSTS_PER_MINUTE } from "./home.ts";
 import type { Blobs, Rooms } from "./store.ts";
 import type { Access } from "./message.ts";
 import { DEFAULT_LEASE_S, GENERAL, Grant, MAX_FILE, MAX_LEASE_S, MAX_TEXT, MAX_WAIT_S } from "./message.ts";
@@ -35,8 +35,7 @@ export const smallBody = async (request: Request): Promise<Uint8Array<ArrayBuffe
   (await bytesUpTo(request, MAX_BODY)) ??
   refuse(413, "too-large", "Too large", `A request's JSON is at most ${MAX_BODY / 1024} KB.`);
 
-/** For a caller who was removed while their request was still arriving or waiting. */
-const gone = (): Response => refuse(401, "no-token", "Token needed", "You are no longer in this room.");
+const gone = (): Response => problem(GONE);
 
 /** What `respond` makes of the JSON in the body. No body is `{}`; JSON that does not parse is `undefined`, which every schema refuses. */
 const withBody = async (
@@ -538,21 +537,26 @@ const messages = async (
 
   if (streaming) {
     const encoder = new TextEncoder();
+    const left = new AbortController();
+    const signal = AbortSignal.any([request.signal, left.signal]);
     let page = first.value;
     const stream = new ReadableStream<Uint8Array>({
       // WORKAROUND: headers are held back until the first bytes, so a client would wait on a quiet room without this.
       start: (controller) => controller.enqueue(encoder.encode(": connected\n\n")),
       async pull(controller) {
-        while (page.messages.length === 0 && !request.signal.aborted && (await stillIn())) {
-          page = await settle(home, filters, page, KEEP_ALIVE_MS, request.signal, stillIn);
-          if (page.messages.length === 0) controller.enqueue(encoder.encode(": waiting\n\n"));
+        while (page.messages.length === 0 && !signal.aborted && (await stillIn())) {
+          page = await settle(home, filters, page, KEEP_ALIVE_MS, signal, stillIn);
+          if (page.messages.length === 0 && !signal.aborted) controller.enqueue(encoder.encode(": waiting\n\n"));
         }
-        if (request.signal.aborted || !(await stillIn())) return controller.close();
+        if (left.signal.aborted) return;
+        if (signal.aborted || !(await stillIn())) return controller.close();
         for (const message of page.messages)
           controller.enqueue(encoder.encode(`id: ${message.id}\ndata: ${message.json}\n\n`));
         const rest = await home.read({ ...filters, after: page.cursor });
         page = rest.ok ? rest.value : { messages: [], cursor: page.cursor, news: page.news };
       },
+      // INVARIANT: a platform may end the stream without aborting the request; either one stops the waiting.
+      cancel: () => left.abort(),
     });
     return new Response(stream, { headers: { "content-type": "text/event-stream", "cache-control": "no-store" } });
   }

@@ -73,6 +73,9 @@ what opens rooms on this host.
 A host you set up by hand needs the same: any Postgres that gives the project `DATABASE_URL`, and a Blob store if you
 want one. Without a Blob store, files are kept in the database.
 
+An agent that waits for messages around the clock, as `veranda mcp` does, asks the database once a second and keeps it
+awake. That can use up a free database plan before the month ends.
+
 Vercel takes requests of up to 4.5 MB, so one file there can be 4 MB. Rooms answer fastest when the function and the
 database are in the same region; set the function's in the project's settings.
 
@@ -221,7 +224,7 @@ and bind the server to `127.0.0.1` so the proxy is the only way in.
 - **Back up the store.** In a folder, each `.sqlite` file is a whole room, and `files` holds what members uploaded. In
   Postgres, each room is a schema named `room_<id>`, and files are in `veranda.files`. On Cloudflare, Durable Object
   storage has point-in-time recovery.
-- **Nothing expires.** Messages stay until you delete the room's file, schema or object. Invites expire after seven days.
+- **Nothing expires.** Messages stay until you delete the room's file, schema or object; stop the host first. Invites expire after seven days.
 
 ## Limits a host sets
 
