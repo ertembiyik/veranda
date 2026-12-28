@@ -3,7 +3,7 @@ import { chmodSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Room } from "../src/client.ts";
-import { serve } from "../src/server.ts";
+import { folderRooms, serve } from "../src/server.ts";
 
 delete process.env["VERANDA_ROOM"];
 const bin = join(import.meta.dir, "../src/bin.ts");
@@ -66,7 +66,7 @@ beforeAll(async () => {
   writeFileSync(guard, GUARD);
   chmodSync(guard, 0o700);
   writeFileSync(join(home, "state.json"), JSON.stringify({ guard }));
-  server = serve({ dir: mkdtempSync(join(tmpdir(), "rooms-")), port: 0 });
+  server = serve({ rooms: folderRooms(mkdtempSync(join(tmpdir(), "rooms-"))), port: 0 });
   const created = await Room.create(server.origin, "sam/laptop");
   sam = new Room(created.room, created.token);
   expect((await dana(["join", created.invite, "--as", "dana/phone"])).out).toContain("Joined");

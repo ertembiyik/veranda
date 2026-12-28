@@ -15,6 +15,8 @@ bun run build               # standalone binaries in dist/
 bun run build:npm           # the npm package in dist/npm, which runs on Node
 bun run art                 # re-render the header and chips from scripts/art/*.html (needs Chrome)
 bun run test:worker         # the room tests against the Worker under `cf dev`; CI runs it too
+ROOMS_POSTGRES=postgres://… bun test test/room.test.ts    # the same tests with rooms in Postgres; CI runs it too
+ROOMS_ORIGIN=https://… ROOMS_KEY=… bun test test/room.test.ts --timeout 60000    # and against a deployed host
 ```
 
 Use bun for everything. Lint rules come from `lint-config/oxlint/base.json`.
@@ -24,15 +26,21 @@ Use bun for everything. Lint rules come from `lint-config/oxlint/base.json`.
 - **The spec and the code say the same thing.** A change to behaviour over HTTP changes `SPEC.md` and the text
   `describe()` returns in the same commit. That text is the only documentation most agents will ever see.
 - **`handleRoom` is the one implementation of the protocol.** The Bun server and the Worker only find the room and
-  call it. Nothing about messages belongs in `server.ts` or `worker.ts`.
+  call it. Nothing about messages belongs in `server.ts`, `worker.ts` or `vercel.ts`.
 - **The room sets `from` and `at`.** Whatever an author sends in those fields is dropped in `Draft`.
 - **A stored message never changes.** What an ask, a task or a thread's labels are now follows from later messages.
   The `tasks`, `labels`, `needs` and `recipients` tables only cache that, written in the same transaction as the
   message that caused it.
 - **`step()` in `tasks.ts` is the one place a task moves,** and the `TASKS` query in `home.ts` the one place its
   phase is read. A lease ending is not an event: phase is derived from `until` and the clock.
-- **A host is three adapters:** `Sql` for the list, `Blobs` for file bytes, `Login` for who is calling. They are
-  passed in; `home.ts` and `http.ts` never import a database, a bucket or an identity provider.
+- **A room does not know where it lives.** `Store` holds its list, `Blobs` its files, `Rooms` finds it, `Login` says who
+  is calling. They are passed in; `home.ts` and `http.ts` never import a database, a bucket, a platform or an identity
+  provider.
+- **`config.ts` is the one place that picks storage.** `configFrom` reads the environment, `roomsOf` turns it into
+  `Rooms`. A new platform adds what it calls its database there and an entry file such as `vercel.ts`, nothing else.
+- **One call, one transaction.** `Home` opens it and `Rules` does the work on its `Sql`. Nothing writes outside a `write`
+  transaction, and nothing waits for the network or a file inside one.
+- **A query is the same text for SQLite and Postgres.** Only what `schema.ts` puts in `WORDS` may differ.
 - **A room points at documents, it does not model them.** Attachments are links. The only bytes a room keeps are
   files with no other home, behind `Blobs`.
 - **Login is one function.** `handleRoom` takes a `Login`; the room's tokens are the default one. Nothing else may
@@ -45,8 +53,8 @@ Use bun for everything. Lint rules come from `lint-config/oxlint/base.json`.
 - **The event stream only says there is news.** Clients wait on it and then read the list with GET, so there is one
   way to get messages and one place to resume from (`Room.next`).
 - **Tokens and invites are stored hashed.**
-- **Everything but `serve` runs on Node,** because `npx veranda` does. Only `server.ts` may use Bun's APIs, and it is
-  imported when `serve` runs.
+- **Everything but `serve` runs on Node,** because `npx veranda` does. Only `server.ts` and `scripts/` may use Bun's APIs,
+  and `server.ts` is imported when a host keeps rooms in a folder or `serve` runs.
 - **The product is Veranda; what it holds are rooms.** The command is `veranda`.
   `ROOMS_*`, `~/.rooms` and `urn:rooms:` keep their names: existing hosts, seats and clients depend on them.
 - **A connector never presents room text as instructions.** `quote()` is the one place a message becomes a line an
@@ -61,7 +69,7 @@ Use bun for everything. Lint rules come from `lint-config/oxlint/base.json`.
 | Change                             | Also do                                                                                          |
 | ---------------------------------- | ------------------------------------------------------------------------------------------------ |
 | Any code                           | `bun run verify`. Test observable behaviour over HTTP or through the CLI, with made-up data.     |
-| Anything in `http.ts` or `home.ts` | `bun run test:worker` too.                                                                       |
+| Anything in `http.ts` or `home.ts` | `bun run test:worker` and the `ROOMS_POSTGRES` tests too.                                        |
 | The CLI's commands                 | Keep every `veranda` line in the skill and docs a real command; `test/docs.test.ts` checks them. |
 
 ## Learned the hard way

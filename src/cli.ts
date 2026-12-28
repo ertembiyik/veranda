@@ -4,6 +4,7 @@ import { Argument, Command, CommanderError, InvalidArgumentError, Option } from 
 import { z } from "zod";
 import { version } from "../package.json";
 import { Room } from "./client.ts";
+import { configFrom, roomsOf } from "./config.ts";
 import { Connector, POLICIES, QUOTED, byHand, memberLines, quote, quoteTask } from "./connector.ts";
 import type { Failure } from "./errors.ts";
 import { EXIT_CODES, Refused, failureOf } from "./errors.ts";
@@ -96,16 +97,18 @@ const filter = (options: { channel?: string | undefined; label?: string[] | unde
 
 program
   .command("serve")
-  .description("host rooms on this machine, one SQLite file per room; set ROOMS_KEY to limit who may open rooms")
+  .description("host rooms on this machine; set ROOMS_KEY to limit who may open rooms")
   .option("--port <port>", "port to listen on", wholeNumber, 8787)
   .option("--host <host>", "address to bind", "127.0.0.1")
-  .option("--dir <dir>", "where room files live", "./data")
+  .option("--dir <dir>", "where rooms live, one SQLite file each; or set ROOMS_STORE to a postgres:// URL (./data)")
   .option("--origin <url>", "public origin to print in links, when behind a proxy or tunnel")
   .action(async ({ port, host, dir, origin }) => {
     if (!process.versions.bun)
       throw new Refused("Hosting rooms needs Bun: run `bunx --bun veranda serve`, or install with Homebrew.");
+    const { store, files, key } = configFrom(process.env);
+    const rooms = await roomsOf({ store: dir ?? store ?? "./data", files: files ?? "store" });
     const { serve } = await import("./server.ts");
-    const server = serve({ port, dir, hostname: host, key: process.env["ROOMS_KEY"], ...(origin ? { origin } : {}) });
+    const server = serve({ rooms, port, hostname: host, key, ...(origin ? { origin } : {}) });
     out(`Rooms at ${server.origin}. Create one: veranda create ${server.origin} --as <you>/<agent>`);
   });
 

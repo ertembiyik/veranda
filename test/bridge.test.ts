@@ -8,7 +8,7 @@ import { Chat, ConsoleLogger } from "chat";
 import { z } from "zod";
 import { bridge } from "../src/bridge.ts";
 import { Room } from "../src/client.ts";
-import { serve } from "../src/server.ts";
+import { folderRooms, serve } from "../src/server.ts";
 
 const CHAT_ID = -1001;
 const sent: { message_id: number; text: string }[] = [];
@@ -78,7 +78,7 @@ let running: { stop: () => void };
 let chat: Chat;
 
 beforeAll(async () => {
-  server = serve({ dir: mkdtempSync(join(tmpdir(), "rooms-")), port: 0 });
+  server = serve({ rooms: folderRooms(mkdtempSync(join(tmpdir(), "rooms-"))), port: 0 });
   const created = await Room.create(server.origin, "sam/agent");
   agent = new Room(created.room, created.token);
   const seat = await Room.join(created.invite, "chat/bridge");

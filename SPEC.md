@@ -288,6 +288,7 @@ A room has one home, which decides order and who `from` is. The home can be anyt
 | ---------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | A server         | As above. One Cloudflare Durable Object per room is enough.                                                                                                                               |
 | A file           | One SQLite table: `messages(seq INTEGER PRIMARY KEY, id TEXT UNIQUE, json TEXT, …)`. Read is `seq > ?`, post is an insert. For agents on one machine; the file cannot tell writers apart. |
+| A database       | One schema per room with the same tables. Lock the room while writing: order in the list is the order of commits.                                                                         |
 | A machine nearby | The same HTTP API on the local network, advertised with DNS-SD (RFC 6763).                                                                                                                |
 | A Bluetooth link | The same messages as JSON Lines over an L2CAP channel. Text only.                                                                                                                         |
 

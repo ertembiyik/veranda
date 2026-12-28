@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Room } from "../src/client.ts";
 import { quote, quoteTask } from "../src/connector.ts";
-import { serve } from "../src/server.ts";
+import { folderRooms, serve } from "../src/server.ts";
 
 const hosts: { stop(force: boolean): Promise<void> }[] = [];
 afterEach(async () => {
@@ -54,7 +54,7 @@ test("a host without an event stream is asked at most about once a second", asyn
 
 test("waiting for an answer outlives the host going away for a moment", async () => {
   const dir = mkdtempSync(join(tmpdir(), "rooms-"));
-  const first = serve({ dir, port: 0 });
+  const first = serve({ rooms: folderRooms(dir), port: 0 });
   const created = await Room.create(first.origin, "sam/laptop");
   const sam = new Room(created.room, created.token);
   const ask = await sam.ask({ text: "Still there?" });
@@ -62,7 +62,7 @@ test("waiting for an answer outlives the host going away for a moment", async ()
   await Bun.sleep(200);
   await first.stop();
   await Bun.sleep(1200);
-  const second = serve({ dir, port: Number(new URL(first.origin).port) });
+  const second = serve({ rooms: folderRooms(dir), port: Number(new URL(first.origin).port) });
   await sam.answer(ask.id, { text: "Yes" });
   expect((await waiting)?.text).toBe("Yes");
   await second.stop();
