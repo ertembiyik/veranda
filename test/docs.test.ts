@@ -3,7 +3,14 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { program } from "../src/cli.ts";
 
-const FILES = ["README.md", "skills/veranda/SKILL.md", "docs/agents.md", "docs/installation.md", "docs/tasks.md"];
+const FILES = [
+  "README.md",
+  "skills/veranda/SKILL.md",
+  "docs/agents.md",
+  "docs/commands.md",
+  "docs/installation.md",
+  "docs/tasks.md",
+];
 const lines = (file: string): string[] =>
   [
     ...readFileSync(join(import.meta.dir, "..", file), "utf8").matchAll(/^ *```(?:sh|bash)\n([\s\S]*?)^ *```/gm),
