@@ -1,6 +1,6 @@
 import { z } from "zod";
 import type { Attachment, Grant, KINDS } from "./message.ts";
-import { Access, Channel, Message, Name, Task, quoted } from "./message.ts";
+import { Access, Channel, MAX_WAIT_S, Message, Name, Task, quoted } from "./message.ts";
 
 const Problem = z.looseObject({ status: z.number(), title: z.string(), detail: z.string() });
 
@@ -367,7 +367,7 @@ export class Room {
       const { next } = page;
       const streamed = await this.#news(next, until);
       if (until.aborted) break;
-      const wait = streamed ? 0 : Math.min(60, Math.ceil((deadline - Date.now()) / 1000));
+      const wait = streamed ? 0 : Math.min(MAX_WAIT_S, Math.ceil((deadline - Date.now()) / 1000));
       page = await this.#steadily(until, () => this.read(next, { ...signal, ...(wait > 0 ? { wait } : {}) }));
       // INVARIANT: a host that answers at once with nothing is asked at most once a second.
       if (page.messages.length === 0) await sleep(RETRY_FIRST_MS - (Date.now() - asked), until);

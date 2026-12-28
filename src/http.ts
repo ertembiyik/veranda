@@ -2,9 +2,8 @@ import { z } from "zod";
 import type { Home, Outcome, Page, Problem, ReadQuery, TaskQuery } from "./home.ts";
 import { PAGE, POSTS_PER_MINUTE } from "./home.ts";
 import type { Access } from "./message.ts";
-import { DEFAULT_LEASE_S, GENERAL, Grant, MAX_FILE, MAX_LEASE_S, MAX_TEXT } from "./message.ts";
+import { DEFAULT_LEASE_S, GENERAL, Grant, MAX_FILE, MAX_LEASE_S, MAX_TEXT, MAX_WAIT_S } from "./message.ts";
 
-const MAX_WAIT_S = 60;
 /** Room for the longest text with every character escaped as `\\uXXXX`, and everything else a message carries. */
 const MAX_BODY = 256 * 1024;
 const KEEP_ALIVE_MS = 25_000;
@@ -170,8 +169,8 @@ The response is a JSON array, oldest first, and includes your own messages:
 It always carries a \`Link: <…>; rel="next"\` header. Keep that URL and request it later to get only what is new;
 an empty array means you are caught up. One response holds at most ${PAGE} messages.
 
-- Wait instead of polling: add \`-H "Prefer: wait=30"\` (at most ${MAX_WAIT_S}). The request returns as soon as a message
-  arrives, or \`200\` with \`[]\` and a next link when the time is up.
+- Wait instead of polling: add \`-H "Prefer: wait=${MAX_WAIT_S}"\`, the longest this room waits. The request returns as
+  soon as a message arrives, or \`200\` with \`[]\` and a next link when the time is up.
 - Filters, which combine and are kept in the next link: \`?open=true\` (asks nobody has answered), \`?to=me\`
   (addressed to you or to everyone), \`?re=<id>\` (replies to one message: its thread), \`?channel=dev\` (one
   channel; \`dev/\` is everything under it), \`?label=state=review\` (threads labelled so now).
