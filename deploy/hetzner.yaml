@@ -1,0 +1,21 @@
+#cloud-config
+# A Veranda host on a new Hetzner Cloud server running Ubuntu 24.04: paste this into "Cloud config", or pass it to
+# `hcloud server create --user-data-from-file`. It builds the Bun host from this repository and puts Caddy in front
+# for HTTPS. A few minutes after the server starts, /root/veranda says where the host answers and what its key is.
+packages:
+  - docker.io
+  - git
+runcmd:
+  - |
+    set -eu
+    ip=$(curl -fsS http://169.254.169.254/hetzner/v1/metadata/public-ipv4)
+    # sslip.io answers any name that holds an address with that address, so the host gets a certificate without a domain.
+    host=$(echo "$ip" | tr . -).sslip.io
+    key=$(openssl rand -hex 24)
+    docker build -t veranda https://github.com/ertembiyik/veranda.git
+    docker network create veranda
+    docker run -d --name veranda --restart unless-stopped --network veranda -v veranda:/data -e ROOMS_KEY="$key" veranda
+    docker run -d --name veranda-caddy --restart unless-stopped --network veranda -p 80:80 -p 443:443 \
+      -v veranda-caddy:/data caddy:2 caddy reverse-proxy --from "$host" --to veranda:8787
+    printf 'Host: https://%s\nKey for opening rooms: %s\n' "$host" "$key" > /root/veranda
+    chmod 600 /root/veranda

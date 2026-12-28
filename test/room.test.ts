@@ -165,6 +165,18 @@ test("a host with a key opens rooms only for its holders", async () => {
   await guarded.stop();
 });
 
+test.skipIf(remote !== undefined)("behind a proxy that ends TLS, a host gives https links", async () => {
+  const opened = await fetch(`${server?.origin}/r`, {
+    method: "POST",
+    headers: { "content-type": "application/json", "x-forwarded-proto": "https" },
+    body: JSON.stringify({ name: "sam/laptop" }),
+  });
+  const { room, invite: link } = z.object({ room: z.string(), invite: z.string() }).parse(await opened.json());
+  const secure = server?.origin.replace("http:", "https:");
+  expect(room.startsWith(`${secure}/r/`)).toBe(true);
+  expect(link.startsWith(`${secure}/r/`)).toBe(true);
+});
+
 test.skipIf(remote !== undefined)("asking for a room that was never opened leaves nothing on disk", async () => {
   const before = readdirSync(dir);
   const response = await fetch(`${server?.origin}/r/neveropened123`);

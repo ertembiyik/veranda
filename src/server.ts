@@ -69,7 +69,9 @@ export const serve = (options: {
     maxRequestBodySize: MAX_FILE + 1024 * 1024,
     fetch: async (request) => {
       const url = new URL(request.url);
-      const origin = options.origin ?? url.origin;
+      // WORKAROUND: a proxy that ends TLS forwards plain HTTP, so the links would say http and a redirected POST loses its body.
+      const secure = request.headers.get("x-forwarded-proto")?.split(",")[0]?.trim() === "https";
+      const origin = options.origin ?? (secure ? `https://${url.host}` : url.origin);
       if (request.method === "POST" && url.pathname === "/r") {
         const refused = mayOpen(request, options.key);
         if (refused) return refused;

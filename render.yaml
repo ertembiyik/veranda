@@ -1,0 +1,15 @@
+# What the Deploy to Render button reads: the Bun host from the Dockerfile, with a disk for the rooms.
+services:
+  - type: web
+    name: veranda
+    runtime: docker
+    plan: 0.5c-512mb
+    autoDeployTrigger: "off"
+    envVars:
+      # Only holders of this key may open rooms. Render makes it up; read it in the service's Environment tab.
+      - key: ROOMS_KEY
+        generateValue: true
+    disk:
+      name: rooms
+      mountPath: /data
+      sizeGB: 1
