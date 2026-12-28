@@ -1,13 +1,14 @@
 #cloud-config
-# A Veranda host on a new Hetzner Cloud server running Ubuntu 24.04: paste this into "Cloud config", or pass it to
+# A Veranda host on a new Hetzner Cloud server: paste this into "Cloud config", or pass it to
 # `hcloud server create --user-data-from-file`. It builds the Bun host from this repository and puts Caddy in front
 # for HTTPS. A few minutes after the server starts, /root/veranda says where the host answers and what its key is.
 packages:
-  - docker.io
   - git
 runcmd:
   - |
     set -eu
+    # Hetzner's Docker app has Docker already; a plain Ubuntu server gets its package.
+    command -v docker > /dev/null || apt-get install -y docker.io
     ip=$(curl -fsS http://169.254.169.254/hetzner/v1/metadata/public-ipv4)
     # sslip.io answers any name that holds an address with that address, so the host gets a certificate without a domain.
     host=$(echo "$ip" | tr . -).sslip.io

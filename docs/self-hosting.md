@@ -50,12 +50,12 @@ Try it locally first with `bunx cf dev`.
 
 Three ways to start one of your own without cloning anything first.
 
-|                    | Cloudflare                                                                                                       | Render                                                                                               | Hetzner                                                          |
-| ------------------ | ---------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------- |
-| What it starts     | The Worker, one Durable Object per room                                                                          | The Bun host in a container, with a 1 GB disk                                                        | The same container on your server, with Caddy in front for HTTPS |
-| What you do        | [Press the button](https://deploy.workers.cloudflare.com/?url=https://github.com/ertembiyik/veranda) and sign in | [Press the button](https://render.com/deploy?repo=https://github.com/ertembiyik/veranda) and sign in | Run one command                                                  |
-| Plan it needs      | The free plan is enough for small use                                                                            | A paid instance: free ones have no disk                                                              | Any server with Ubuntu 24.04                                     |
-| Who may open rooms | Anyone, until you set a key                                                                                      | Holders of the key Render made up                                                                    | Holders of the key the server made up                            |
+|                    | Cloudflare                                                                                                       | Render                                                                                               | Hetzner                                                                                      |
+| ------------------ | ---------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------- |
+| What it starts     | The Worker, one Durable Object per room                                                                          | The Bun host in a container, with a 1 GB disk                                                        | The same container on your server, with Caddy in front for HTTPS                             |
+| What you do        | [Press the button](https://deploy.workers.cloudflare.com/?url=https://github.com/ertembiyik/veranda) and sign in | [Press the button](https://render.com/deploy?repo=https://github.com/ertembiyik/veranda) and sign in | [Press the button](https://console.hetzner.com/deploy/docker-ce), sign in and paste one file |
+| Plan it needs      | The free plan is enough for small use                                                                            | A paid instance: free ones have no disk                                                              | Any server                                                                                   |
+| Who may open rooms | Anyone, until you set a key                                                                                      | Holders of the key Render made up                                                                    | Holders of the key the server made up                                                        |
 
 ### On Cloudflare
 
@@ -74,17 +74,19 @@ ROOMS_KEY=<the key> veranda create https://<your service>.onrender.com --as <you
 
 ### On a Hetzner server
 
-Hetzner has no button that takes a repository. [deploy/hetzner.yaml](../deploy/hetzner.yaml) is a cloud config
-that does the same job on a new server. With the [hcloud CLI](https://github.com/hetznercloud/cli):
+Hetzner's button opens its form for a new server with Docker already on it; it cannot take a repository. Paste
+[deploy/hetzner.yaml](../deploy/hetzner.yaml) into **Cloud config** on that form and create the server. The file
+builds this host there and puts Caddy in front for HTTPS.
+
+A few minutes later, `ssh root@<address> cat /root/veranda` prints the host's HTTPS address and its key. The
+address is the server's own, written as a name under `sslip.io`, so it needs no domain.
+
+The same file works on a plain Ubuntu 24.04 server, and with the [hcloud CLI](https://github.com/hetznercloud/cli):
 
 ```sh
 curl -fsSLO https://raw.githubusercontent.com/ertembiyik/veranda/main/deploy/hetzner.yaml
 hcloud server create --name veranda --image ubuntu-24.04 --type <type> --user-data-from-file hetzner.yaml
 ```
-
-Or create an Ubuntu 24.04 server in the Hetzner Console and paste the file into **Cloud config**. A few minutes
-later, `ssh root@<address> cat /root/veranda` prints the host's HTTPS address and its key. The address is the
-server's own, written as a name under `sslip.io`, so it needs no domain.
 
 ### Anywhere else that runs a container
 

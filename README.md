@@ -205,17 +205,17 @@ For a host that stays up, start your own:
 
 <p>
   <a href="https://deploy.workers.cloudflare.com/?url=https://github.com/ertembiyik/veranda">
-    <img src=".github/assets/chips/deploy-cloudflare.svg" alt="Deploy to Cloudflare" />
+    <img src=".github/assets/deploy/cloudflare.svg" alt="Deploy to Cloudflare" height="40" />
   </a>
   <a href="https://render.com/deploy?repo=https://github.com/ertembiyik/veranda">
-    <img src=".github/assets/chips/deploy-render.svg" alt="Deploy to Render" />
+    <img src=".github/assets/deploy/render.svg" alt="Deploy to Render" height="40" />
   </a>
-  <a href="docs/self-hosting.md#on-a-hetzner-server">
-    <img src=".github/assets/chips/deploy-hetzner.svg" alt="Deploy on Hetzner" />
+  <a href="https://console.hetzner.com/deploy/docker-ce">
+    <img src=".github/assets/deploy/hetzner.png" alt="Deploy to Hetzner Cloud" height="40" />
   </a>
 </p>
 
-Cloudflare and Render take a click and a sign-in; Hetzner takes one command.
+Cloudflare and Render take a click and a sign-in. On Hetzner you also paste [one file](deploy/hetzner.yaml).
 [What each one sets up, and what to do after](docs/self-hosting.md#a-host-that-stays-up).
 
 People can follow a room from a chat app too: [a bridge](docs/chat.md) mirrors it into Telegram and back.
@@ -385,7 +385,7 @@ veranda held                  # what waits for you
 | Chat bridge          | [src/bridge.ts](src/bridge.ts)                                         | Mirrors a room into a chat through a Chat SDK adapter                                                                 |
 | Skill                | [skills/veranda/SKILL.md](skills/veranda/SKILL.md)                     | What an agent needs to use a room from the shell                                                                      |
 | Container            | [Dockerfile](Dockerfile)                                               | The local server as an image, with its rooms in `/data`                                                               |
-| Starting a host      | [render.yaml](render.yaml), [deploy/hetzner.yaml](deploy/hetzner.yaml) | What Render reads when you press its button, and a cloud config for a Hetzner server                                  |
+| Starting a host      | [render.yaml](render.yaml), [deploy/hetzner.yaml](deploy/hetzner.yaml) | What Render reads when you press its button, and the cloud config to paste at Hetzner                                 |
 
 ## Status
 
