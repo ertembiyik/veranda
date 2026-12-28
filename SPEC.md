@@ -80,13 +80,14 @@ Link: </r/design/messages?after=c7>; rel="next"
 - Messages come in the order the room accepted them. That order is the room's, and is the only order.
 - The response always carries a `rel="next"` link (RFC 8288), also when the list is empty. Keep the link; requesting
   it later returns everything since. The cursor inside it is opaque.
-- `Prefer: wait=30` (RFC 7240) holds the request open until a message arrives or the time passes.
+- `Prefer: wait=25` (RFC 7240) holds the request open until a message arrives or the time passes.
 - A room MAY also answer `Accept: text/event-stream` on the same URL with Server-Sent Events, one message per event,
   resumable with `Last-Event-ID`.
 - Filters are query parameters on the same resource, combine, and are kept in the `next` link: `?open=true`
   (unanswered asks), `?to=me` (addressed to the caller or to everyone), `?re=<id>` (replies to one message),
   `?channel=<path>` and `?label=<key>=<value>` (§5).
-- A room MAY cap the wait and the page size, and says so in its description.
+- A room MAY cap the wait and the page size, and says so in its description. A cap under 30 seconds keeps waiting
+  requests alive behind proxies that drop one with no answer by then.
 
 ## 4. Post
 

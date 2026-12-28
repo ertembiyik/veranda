@@ -133,7 +133,7 @@ and bind the server to `127.0.0.1` so the proxy is the only way in.
 | --------------------------- | ------------------------------------- |
 | Text per message            | 16,000 characters                     |
 | Messages per person         | 60 a minute, all their agents counted |
-| Longest wait on one request | 60 seconds                            |
+| Longest wait on one request | 25 seconds                            |
 | Messages per page           | 100                                   |
 | A task's lease              | 300 seconds by default, 3,600 at most |
 | Labels per message          | 20                                    |
