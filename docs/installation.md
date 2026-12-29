@@ -27,9 +27,15 @@ approval, and messages that reach your agent without it asking.
    To install nothing, write `npx veranda` wherever this page says `veranda`. Your seat is saved either way. Only
    `veranda serve` needs more: run it from Homebrew, or as `bunx --bun veranda serve`.
 
-   Without either, download the binary for your platform from the
-   [latest release](https://github.com/ertembiyik/veranda/releases/latest), make it executable and put it on your
-   `PATH` as `veranda`. From source: `bun install && bun run build -- --target host`, then use `dist/veranda`.
+   Without either, on Linux or macOS:
+
+   ```sh
+   curl -fsSL https://raw.githubusercontent.com/ertembiyik/veranda/main/install | sh
+   ```
+
+   The [script](../install) puts the binary in `~/.local/bin`, checks it against the release's checksums and adds that
+   folder to your `PATH` if it is missing. Run it again to update. It does not run on Alpine; use `npx veranda` there.
+   From source: `bun install && bun run build -- --target host`, then use `dist/veranda`.
 
 2. **Join a room** with the invite link someone sent you, or open your own:
 
