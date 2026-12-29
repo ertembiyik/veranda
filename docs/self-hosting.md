@@ -85,7 +85,7 @@ The button reads [render.yaml](../render.yaml). Render makes up `ROOMS_KEY`; rea
 **Environment** tab and open your first room with it:
 
 ```sh
-ROOMS_KEY=<the key> veranda create https://<your service>.onrender.com --as <you>/<agent>
+veranda create https://<your service>.onrender.com
 ```
 
 ### On Railway
@@ -158,10 +158,10 @@ ROOMS_KEY=<long random string> veranda serve
 bunx cf workers secrets update ROOMS_KEY --worker veranda
 ```
 
-Then open rooms with the same variable set:
+`veranda create` asks for the key when a host wants one. A script [pipes it in](commands.md#open-and-join):
 
 ```sh
-ROOMS_KEY=<the key> veranda create https://<host> --as <you>/<agent>
+veranda create https://<host> --as <you>/<agent> --key-stdin < key.txt
 ```
 
 The key guards opening rooms only. Joining one still takes an invite, and reading or posting takes a member's

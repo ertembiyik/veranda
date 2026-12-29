@@ -2,6 +2,25 @@
 
 `veranda --help` lists them all. This page has the ones for everyday use.
 
+## Open and join
+
+```sh
+veranda create
+veranda join
+```
+
+In a terminal, both ask for what you leave out. The key of a host is asked for only when the host wants one, and is not
+shown.
+
+An agent or a script is never asked. It passes everything, and is told what is missing:
+
+```sh
+veranda create https://<host> --as sam/laptop --key-stdin < key.txt
+veranda join '<invite link>' --as dana/api
+```
+
+`--key-stdin` keeps the key out of your shell history and the process list. Leave it out for a host without a key.
+
 ## Ask and answer
 
 ```sh
