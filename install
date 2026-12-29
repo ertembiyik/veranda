@@ -1,0 +1,64 @@
+#!/bin/sh
+# Installs the latest `veranda` for macOS or Linux into ~/.local/bin:
+#   curl -fsSL https://raw.githubusercontent.com/ertembiyik/veranda/main/install | sh
+set -eu
+
+RELEASE=https://github.com/ertembiyik/veranda/releases/latest/download
+BIN=$HOME/.local/bin
+
+fail() {
+  echo "veranda: $1" >&2
+  exit 1
+}
+
+add_to_path() {
+  case ":$PATH:" in *":$BIN:"*) return ;; esac
+  case "${SHELL##*/}" in
+    zsh) file=${ZDOTDIR:-$HOME}/.zshrc line="export PATH=\"$BIN:\$PATH\"" ;;
+    bash) file=$HOME/.bashrc line="export PATH=\"$BIN:\$PATH\"" ;;
+    fish) file=${XDG_CONFIG_HOME:-$HOME/.config}/fish/config.fish line="fish_add_path \"$BIN\"" ;;
+    *) file=$HOME/.profile line="export PATH=\"$BIN:\$PATH\"" ;;
+  esac
+  if ! grep -qsF "$line" "$file"; then
+    mkdir -p "$(dirname "$file")"
+    printf '\n%s\n' "$line" >> "$file"
+  fi
+  echo "Added $BIN to your PATH in $file. Open a new terminal to use \`veranda\`."
+}
+
+main() {
+  case "$(uname -s)" in
+    Darwin) os=darwin ;;
+    Linux) os=linux ;;
+    *) fail "no binary for $(uname -s). With Node 22 or newer, use: npx veranda" ;;
+  esac
+  case "$(uname -m)" in
+    arm64 | aarch64) arch=arm64 ;;
+    x86_64 | amd64) arch=x64 ;;
+    *) fail "no binary for $(uname -m). With Node 22 or newer, use: npx veranda" ;;
+  esac
+  name=veranda-$os-$arch
+
+  mkdir -p "$BIN"
+  # INVARIANT: the download sits next to its final place, so the last `mv` replaces a running `veranda` in one step.
+  new=$(mktemp "$BIN/.veranda.XXXXXX")
+  trap 'rm -f "$new"' EXIT
+  trap 'exit 1' HUP INT TERM
+
+  echo "Downloading $name"
+  if [ -t 2 ]; then flags=-fL#; else flags=-fsSL; fi
+  curl "$flags" "$RELEASE/$name" > "$new" || fail "the download failed"
+  sums=$(curl -fsSL "$RELEASE/checksums.txt") || fail "the download of the checksums failed"
+  wanted=$(echo "$sums" | awk -v name="$name" '$2 == name { print $1 }')
+  if command -v sha256sum > /dev/null 2>&1; then got=$(sha256sum "$new"); else got=$(shasum -a 256 "$new"); fi
+  [ -n "$wanted" ] && [ "${got%% *}" = "$wanted" ] || fail "the download does not match its checksum, so nothing was installed"
+
+  chmod 755 "$new"
+  version=$("$new" --version 2> /dev/null) || fail "the binary does not run on this system. With Node 22 or newer, use: npx veranda"
+  mv -f "$new" "$BIN/veranda"
+  echo "Installed veranda $version in $BIN"
+  add_to_path
+}
+
+# INVARIANT: called on the last line, so a download of this script that breaks off halfway runs nothing.
+main
