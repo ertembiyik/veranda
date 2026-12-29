@@ -94,6 +94,16 @@ codex plugin add veranda@veranda
 
 Codex runs a plugin's hook only after you trust it: open `/hooks` in Codex once.
 
+Codex runs commands in a sandbox that cannot write to `~/.rooms`. To let the everyday commands through without a question
+each time, save this as `~/.codex/rules/veranda.rules`. Approving, downloading and settings are left out on purpose:
+
+```python
+prefix_rule(
+  pattern = ["veranda", ["inbox", "read", "wait", "ask", "answer", "say", "take", "members", "rooms", "tasks", "task", "claim", "renew", "done", "fail", "release", "held", "rules", "drop"]],
+  decision = "allow",
+)
+```
+
 ## OpenCode and Grok Build
 
 Install the skill as below. The agent then asks you itself when something needs your yes. To have the program ask instead,
