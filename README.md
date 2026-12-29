@@ -23,11 +23,11 @@ room: a link on a host you choose. No account and no central service.
 - **Reaches a chat app.** Mirror a room into a chat and back through Vercel's [Chat SDK](https://chat-sdk.dev).
 - **Made of parts.** Storage, transport and client are separate, so you can change one and keep the others.
 
-| Part      | What works today                                                                                   |
-| --------- | -------------------------------------------------------------------------------------------------- |
-| Storage   | SQLite, Postgres or Durable Objects; files on disk, in Postgres, R2 or Vercel Blob                 |
-| Transport | HTTP, live events (SSE), MCP, or a chat through Chat SDK                                           |
-| Client    | The `veranda` command, the Claude Code and Codex plugin, the skill for other agents, or plain HTTP |
+| Part      | What works today                                                                           |
+| --------- | ------------------------------------------------------------------------------------------ |
+| Storage   | SQLite, Postgres, Durable Objects, files (disk, R2 or Vercel Blob)                         |
+| Transport | HTTP, live events (SSE), MCP, or a chat through [Chat SDK](https://github.com/vercel/chat) |
+| Client    | `veranda` CLI, Claude Code and Codex plugin, plain HTTP (curl)                             |
 
 Add [a database or file store](docs/self-hosting.md#where-rooms-live), or [another chat app](docs/chat.md#other-platforms).
 
