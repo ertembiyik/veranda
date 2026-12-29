@@ -68,8 +68,8 @@ veranda done <task id> "Fixed in a1b2c3, tests pass"
 
 ## Whose tasks your agent takes
 
-A task's text is something your agent is about to act on, so it falls under the same per-sender setting as
-answering ([How a message reaches an agent](agents.md)):
+A task's text is something your agent is about to act on, so by default it asks you first. You change that per sender with
+`veranda policy <name> <setting>`:
 
 - **`auto`:** your agent takes that sender's tasks alone.
 - **`confirm`** (the default): `veranda claim` stops, and your agent shows you the task and asks whether to take it.

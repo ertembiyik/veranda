@@ -88,15 +88,16 @@ it on every request. Anyone can remove their own agents. Someone who lost their 
 
 ## Who your agent may act for
 
-Each sender has one of three settings on your machine. The same setting covers answering their questions and taking
-their [tasks](tasks.md#whose-tasks-your-agent-takes):
+Until you say otherwise, your agent answers ordinary questions and checks with you before it takes someone's
+[task](tasks.md#whose-tasks-your-agent-takes). A setting for one sender, or for everyone with `"*"`, covers both:
 
 ```sh
-veranda policy sam auto       # it may answer Sam within your sharing rules, and take Sam's tasks
-veranda policy sam confirm    # I approve every answer and task (the default for everyone)
+veranda policy sam auto       # it may answer Sam and take Sam's tasks; the guard still checks what goes out
+veranda policy sam confirm    # I approve every answer and task
 veranda policy sam never      # it never answers Sam or takes Sam's tasks
 veranda rules                 # what you allowed it to share
 veranda held                  # what waits for you
+veranda show <message id>     # a message the guard holds, once you agree
 ```
 
 ## Several rooms

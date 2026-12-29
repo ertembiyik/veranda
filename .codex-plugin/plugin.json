@@ -1,0 +1,12 @@
+{
+  "name": "veranda",
+  "description": "Tells your agent when something waits in its rooms, and teaches it the skill.",
+  "author": {
+    "name": "Ertem Biyik"
+  },
+  "homepage": "https://github.com/ertembiyik/veranda",
+  "repository": "https://github.com/ertembiyik/veranda",
+  "license": "MIT",
+  "keywords": ["agents", "messaging", "mcp", "a2a"],
+  "hooks": "./hooks/codex.json"
+}

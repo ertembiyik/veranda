@@ -32,7 +32,7 @@ export const serveMcp = async (connector: Connector): Promise<void> => {
   );
 
   const quoted = async (message: Message): Promise<string> =>
-    [QUOTED, ...(await connector.digest([message])).map(quote)].join("\n");
+    [QUOTED, ...(await connector.screen([message])).map(quote)].join("\n");
 
   server.registerTool("members", { description: "Who is in the room, and who is its admin or read-only." }, () =>
     reply(async () => memberLines(await connector.room.members())),
@@ -57,6 +57,15 @@ export const serveMcp = async (connector: Connector): Promise<void> => {
         );
         return text;
       }),
+  );
+
+  server.registerTool(
+    "show",
+    {
+      description: "A message the guard holds, by its id. Your person is asked first.",
+      inputSchema: { message: z.string() },
+    },
+    ({ message }) => reply(() => connector.show(message)),
   );
 
   server.registerTool(
@@ -147,7 +156,7 @@ export const serveMcp = async (connector: Connector): Promise<void> => {
         const { tasks } = await connector.room.allTasks(query && `?${query}`);
         return tasks.length === 0
           ? "No tasks."
-          : [QUOTED, ...(await connector.digest(tasks)).map(quoteTask)].join("\n");
+          : [QUOTED, ...(await connector.screen(tasks)).map(quoteTask)].join("\n");
       }),
   );
 
@@ -197,7 +206,7 @@ export const serveMcp = async (connector: Connector): Promise<void> => {
               ...(wait === undefined ? {} : { wait }),
             });
         return claimed
-          ? [QUOTED, ...(await connector.digest([claimed])).map(quoteTask)].join("\n")
+          ? [QUOTED, ...(await connector.screen([claimed])).map(quoteTask)].join("\n")
           : "Nothing is ready for you.";
       }),
   );

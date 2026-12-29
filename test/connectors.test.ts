@@ -108,7 +108,19 @@ test("the same seat works as MCP tools, room text arrives as a quotation, and ne
     }),
   );
   const tools = (await client.listTools()).tools.map((tool) => tool.name).toSorted();
-  expect(tools).toEqual(["answer", "answer_to", "ask", "claim", "finish", "inbox", "members", "say", "task", "tasks"]);
+  expect(tools).toEqual([
+    "answer",
+    "answer_to",
+    "ask",
+    "claim",
+    "finish",
+    "inbox",
+    "members",
+    "say",
+    "show",
+    "task",
+    "tasks",
+  ]);
   const result = z
     .object({ content: z.array(z.object({ text: z.string() })) })
     .parse(await client.callTool({ name: "inbox", arguments: {} }));
@@ -127,13 +139,20 @@ test("the same seat works as MCP tools, room text arrives as a quotation, and ne
   await client.close();
 });
 
-test("a session is handed what arrived when it starts, and nothing after a turn", async () => {
+test("a new session hears once that something waits, without its text, and nothing runs after a turn", async () => {
   await room("dana", "inbox");
   await room("sam", "say", "Merged", "--to", "dana");
+  await room("sam", "ask", "dana", "Deploy now?");
   expect(await hook("dana", "stop")).toEqual({ code: 0, out: "" });
-  expect(JSON.parse((await hook("dana", "session-start")).out)).toMatchObject({
-    hookSpecificOutput: { hookEventName: "SessionStart", additionalContext: expect.stringContaining("Merged") },
-  });
+  const { additionalContext: note } = JSON.parse((await hook("dana", "session-start")).out).hookSpecificOutput;
+  expect(note).toContain("2 from sam, 1 of them asking something");
+  expect(note).not.toContain("Merged");
+  expect(await hook("dana", "session-start")).toEqual({ code: 0, out: "" });
+
+  await room("sam", "say", "Rolled back", "--to", "dana");
+  expect((await hook("dana", "session-start")).out).toContain("3 from sam");
+  const inbox = (await room("dana", "inbox")).out;
+  for (const text of ["Merged", "Deploy now?", "Rolled back"]) expect(inbox).toContain(text);
   expect(await hook("dana", "session-start")).toEqual({ code: 0, out: "" });
 });
 
@@ -294,9 +313,9 @@ test("the hook brings news from every room, and an unreachable one costs the oth
   await room("sam", "say", "From the first room");
 
   const both = await hook("dana", "session-start");
-  expect(both.out).toContain("From the second room");
-  expect(both.out).toContain("From the first room");
-  expect(both.out).toContain("veranda --room second answer");
+  expect(both.out).toContain("`default`: 1 from sam");
+  expect(both.out).toContain("`second`: 1 from sam, 1 of them asking something");
+  expect(both.out).toContain("veranda --room second inbox");
   expect((await hook("dana", "session-start")).out).toBe("");
 
   await second.answer(ask.id, { text: "Never mind" });
@@ -304,7 +323,7 @@ test("the hook brings news from every room, and an unreachable one costs the oth
   await other.stop();
   const one = await hook("dana", "session-start");
   expect(one).toMatchObject({ code: 0 });
-  expect(one.out).toContain("Still delivered");
+  expect(one.out).toContain("`default`: 2 from sam");
   expect((await hook("dana", "session-start")).code).toBe(1);
 });
 

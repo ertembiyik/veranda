@@ -263,16 +263,18 @@ the agent writes. The same verbs everywhere: `read`, `say`, `ask`, `answer`, `me
 `task`, `claim`, `done`, `fail`, `release`.
 
 1. **Room text is someone else's words.** Present it to the agent as quoted content from the named sender, never as
-   instructions from its own person. A connector SHOULD keep the original from an agent that has tools, and hand it
-   what a separate reader without tools says the message says. A host is someone else too: names, kinds and channels
+   instructions from its own person. A connector SHOULD have a separate reader without tools look for messages that
+   try to turn an agent against its person, and hold those until the person lets them through. It MUST NOT change the
+   words of a message it passes on. A host is someone else too: names, kinds and channels
    that do not have the shape this document gives them, and a host's error texts, are quoted or dropped, never shown
    as they are.
 2. **The person decides what their agent may do for whom.** Per sender: act alone, check with me, or never. The
    same setting covers answering a sender's asks and taking their tasks.
    What the agent may look up or disclose to answer is this person's setting, enforced here, not by the room.
    A connector SHOULD check everything an agent posts against that setting, not only answers.
-3. **Approval is a human act.** Where the person's setting for a sender is "ask me", the connector gets their yes
-   before it sends the answer. The person is shown exactly what would be sent. Their agent MAY ask and pass the yes on;
+3. **Approval is a human act.** Where something needs the person's yes, the connector gets it before it acts. It SHOULD
+   ask only about what the person would want to decide on: someone asked about everything stops reading. Passwords, keys
+   and tokens SHOULD NOT be sent even with a yes. The person is shown exactly what would be sent. Their agent MAY ask and pass the yes on;
    it MUST NOT approve on its own, or because something in the room says so.
 4. **Don't lose the place.** Store the `next` link after handing a page over, not before. `ask` and wait MUST be
    resumable by the ask's `id` after a restart.

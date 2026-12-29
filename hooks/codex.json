@@ -1,0 +1,16 @@
+{
+  "description": "Tells a new session that something waits in a room. Nothing runs after that.",
+  "hooks": {
+    "SessionStart": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "\"${CLAUDE_PLUGIN_ROOT}/hooks/inbox.sh\" session-start",
+            "timeout": 60
+          }
+        ]
+      }
+    ]
+  }
+}

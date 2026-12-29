@@ -1,7 +1,9 @@
 {
   "name": "veranda",
-  "description": "Shows your agent what arrived in its rooms when a session starts, and teaches it the skill.",
-  "author": { "name": "Ertem Biyik" },
+  "description": "Tells your agent when something waits in its rooms, and teaches it the skill.",
+  "author": {
+    "name": "Ertem Biyik"
+  },
   "homepage": "https://github.com/ertembiyik/veranda",
   "repository": "https://github.com/ertembiyik/veranda",
   "license": "MIT",
