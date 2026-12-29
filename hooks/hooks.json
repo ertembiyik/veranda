@@ -1,5 +1,5 @@
 {
-  "description": "Shows the agent what arrived in its rooms, once, when a session starts. Nothing runs after that.",
+  "description": "Tells a new session that something waits in a room, and puts `veranda approve` to the person in Claude Code's own dialog. Nothing runs on other messages or commands.",
   "hooks": {
     "SessionStart": [
       {
@@ -7,6 +7,19 @@
           {
             "type": "command",
             "command": "\"${CLAUDE_PLUGIN_ROOT}/hooks/inbox.sh\" session-start",
+            "timeout": 60
+          }
+        ]
+      }
+    ],
+    "PreToolUse": [
+      {
+        "matcher": "Bash",
+        "hooks": [
+          {
+            "type": "command",
+            "if": "Bash(*veranda*approve*)",
+            "command": "\"${CLAUDE_PLUGIN_ROOT}/hooks/inbox.sh\" before-approve",
             "timeout": 60
           }
         ]

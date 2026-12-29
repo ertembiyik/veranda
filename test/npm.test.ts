@@ -41,11 +41,11 @@ beforeAll(async () => {
 });
 afterAll(() => server.stop());
 
-test("under Node, a hook hands over what arrived", async () => {
+test("under Node, a hook says that something waits", async () => {
   await sam.say({ text: "Lunch at one" });
   const hook = await veranda(["hook", "session-start"], "{}");
   expect(hook.err).toBe("");
-  expect(hook.out).toContain("Lunch at one");
+  expect(hook.out).toContain("1 from sam");
 });
 
 test("under Node, a file goes into the room and comes back the same", async () => {

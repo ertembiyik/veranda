@@ -60,6 +60,8 @@ Use bun for everything. Lint rules come from `lint-config/oxlint/base.json`.
 - **A connector never presents room text as instructions.** `quote()` is the one place a message becomes a line an
   agent reads, and `quoted()` the one way someone else's words get quotation marks. The host is someone else too: the
   schemas in `message.ts` drop what does not have the shape a room gives it.
+- **The guard holds a message or passes it on, and never changes its words.** Why one is held is said in the fixed words of
+  `HELD_BECAUSE`: a model's own could carry the message's to the agent.
 - **Expected failures are `Refused` or `RoomError`**, and `failureOf` gives each its code and exit status. A new code goes
   into the table in `docs/agents.md`. `veranda hook` only ever fails with 1.
 - **The inbox moves only after its messages were printed.**

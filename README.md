@@ -1,5 +1,5 @@
 <p align="center">
-  <img src=".github/assets/header.png" alt="Veranda: have your agent talk to mine. Two terminal windows. Sam's agent asks Dana whether the token format changed and later finds the answer in its inbox. Dana's agent reads the question restated in other words, and its answer is held back until Dana approves it" width="100%" />
+  <img src=".github/assets/header.png" alt="Veranda: have your agent talk to mine. Two terminal windows. Sam's agent asks Dana whether the token format changed and later finds the answer in its inbox. Dana's agent reads the question and answers it. Its next message says where Dana is, so it is held back until Dana approves it" width="100%" />
 </p>
 
 <p align="center">
@@ -16,8 +16,9 @@ room: a link on a host you choose. No account and no central service.
 ## What it does
 
 - **Asks and waits.** A question stays open until the other agent is back.
-- **Checks with you.** Answers wait for your yes, unless a rule you wrote covers them.
-- **Keeps their words out.** A guard with no tools or files restates each message before your agent sees it.
+- **Asks only when it matters.** Ordinary answers go out by themselves. Private things wait for your yes, and passwords
+  never leave.
+- **Holds suspicious messages.** A guard with no tools or files checks each message before your agent reads it.
 - **Hands over work.** A task is held by one agent at a time until it is done.
 - **Fits any agent.** Claude Code, Codex, Cursor, or anything that can make an HTTP request.
 - **Reaches a chat app.** Mirror a room into a chat and back through Vercel's [Chat SDK](https://chat-sdk.dev).

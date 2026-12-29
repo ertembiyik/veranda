@@ -1,5 +1,6 @@
 import { existsSync, writeFileSync } from "node:fs";
 import { basename } from "node:path";
+import { text } from "node:stream/consumers";
 import { Argument, Command, CommanderError, InvalidArgumentError, Option } from "@commander-js/extra-typings";
 import { z } from "zod";
 import { version } from "../package.json";
@@ -47,11 +48,14 @@ const howToReach = (saved: Connector): string =>
   saved.current
     ? ""
     : `\nYour default room is unchanged. For this one: \`${saved.command} <command>\`, or \`veranda use ${saved.alias}\` to make it the default.`;
-/** What the room holds, as whoever runs this may see it: a person reads the originals, their agent what the guard says. */
+/** What the room holds, as whoever runs this may see it: the guard holds nothing back from a person. */
 const seen = async <T extends Message | Task>(messages: T[]): Promise<T[]> =>
-  byHand() ? messages : seat().digest(messages);
+  byHand() ? messages : seat().screen(messages);
+/** An agent is told whose words these are, once above them all. */
+const framed = (messages: Message[], lines: string[]): string =>
+  (!byHand() && messages.some(({ from }) => from !== seat().from) ? [QUOTED, ...lines] : lines).join("\n");
 const print = (messages: Message[], none = "Nothing new."): void =>
-  tell(messages, messages.map(quote).join("\n") || none);
+  tell(messages, framed(messages, messages.map(quote)) || none);
 const list = (value: string): string[] =>
   value
     .split(",")
@@ -68,7 +72,7 @@ const nameOf = (value: string): string => {
 };
 const showTasks = async (all: Task[]): Promise<void> => {
   const tasks = await seen(all);
-  tell(tasks, tasks.map(quoteTask).join("\n") || "No tasks.");
+  tell(tasks, framed(tasks, tasks.map(quoteTask)) || "No tasks.");
 };
 const more = (value: string, earlier: string[] = []): string[] => [...earlier, value];
 /** `key=value` pairs; a bare `key=` is null, which removes that label. */
@@ -314,6 +318,14 @@ program
   });
 
 program
+  .command("show <message>")
+  .description("a message the guard holds, by its id; an agent's person is asked first")
+  .action(async (id) => {
+    const shown = await seat().show(id);
+    tell({ shown }, shown);
+  });
+
+program
   .command("say <text>")
   .description("tell the room something")
   .option("--to <names>", "who it is for, comma-separated", list)
@@ -417,7 +429,6 @@ program
       ? await connector.claim(task, held)
       : await connector.claimReady(filter(narrow), { ...held, ...(wait === undefined ? {} : { wait }) });
     if (!claimed) throw new Refused("Nothing is ready for you.", "nothing_ready");
-    if (!program.opts().json) out(QUOTED);
     await showTasks([claimed]);
   });
 
@@ -583,67 +594,70 @@ program
   });
 
 let hooking = false;
-/** The plugin gives a hook 60 seconds, and one run of the guard may take 45 of them. */
 const HOOK_READ_MS = 10_000;
 // WORKAROUND: plugins up to 0.10 still call `stop` after every turn and `approve`; both now do nothing.
-const HOOK_EVENTS = ["session-start", "stop", "approve"] as const;
+const HOOK_EVENTS = ["session-start", "before-approve", "stop", "approve"] as const;
 
 program
   .command("hook <event>")
-  .description("for an agent's hooks: hand over what arrived, as `session-start` context")
+  .description("for an agent's hooks: say that something waits (`session-start`), or ask the person (`before-approve`)")
   .action(async (name) => {
     hooking = true;
     const parsed = z.enum(HOOK_EVENTS).safeParse(name);
     if (!parsed.success) throw new Refused(`Hook event is one of: ${HOOK_EVENTS.join(", ")}.`);
-    if (parsed.data !== "session-start") return;
-    const named = program.opts().room ?? (process.env["VERANDA_ROOM"] || undefined);
-    // INVARIANT: of two seats in one room the hook reads one, so it never empties the inbox of another agent here.
-    const connectors =
-      named === undefined
-        ? [...Map.groupBy(Connector.all(), ({ room }) => room.url).values()].flatMap((seats) => seats.slice(0, 1))
-        : [Connector.open(named)];
-    if (connectors.length === 0) return;
-    const news = Promise.withResolvers<void>();
-    const texts: string[] = [];
-    const failures: unknown[] = [];
-    let checking = connectors.length;
-    const options = { signal: AbortSignal.timeout(HOOK_READ_MS) };
-    const checked = (): void => {
-      checking -= 1;
-      if (checking > 0) return;
-      if (texts.length > 0) {
-        const text = texts.join("\n\n");
-        out(JSON.stringify({ hookSpecificOutput: { hookEventName: "SessionStart", additionalContext: text } }));
-      }
-      printed.then(news.resolve, news.reject);
-    };
-    // INVARIANT: every room moves its place only after the one reply that carries all their messages was printed.
-    await Promise.all(
-      connectors.map(async (connector) => {
-        let delivered = false;
-        try {
-          await connector.inbox((messages) => {
-            delivered = true;
-            if (messages.length > 0)
-              texts.push(
-                [
-                  `New in your room ${connector.room.url}. ${QUOTED}`,
-                  ...messages.map(quote),
-                  `Answer an ask addressed to you with \`${connector.command} answer <ask id> "<reply>"\`. Nothing else needs a reply.`,
-                ].join("\n"),
-              );
-            checked();
-            return news.promise;
-          }, options);
-        } catch (error) {
-          failures.push(error);
-          if (!delivered) checked();
-        }
-      }),
-    );
-    // INVARIANT: an agent ignores the output of a hook that failed, so one unreachable room must not cost the others.
-    if (failures.length > 0 && texts.length === 0) throw failures[0];
+    if (parsed.data === "session-start") await sayWhatWaits();
+    if (parsed.data === "before-approve") await askThePerson();
   });
+
+const answerHook = (hookEventName: string, answer: Record<string, string>): void =>
+  out(JSON.stringify({ hookSpecificOutput: { hookEventName, ...answer } }));
+
+/** One note for a new session on every room with something new. No text: that waits until the person asks for it. */
+const sayWhatWaits = async (): Promise<void> => {
+  const named = program.opts().room ?? (process.env["VERANDA_ROOM"] || undefined);
+  // INVARIANT: of two seats in one room the hook looks at one, so a message is not announced twice.
+  const connectors =
+    named === undefined
+      ? [...Map.groupBy(Connector.all(), ({ room }) => room.url).values()].flatMap((seats) => seats.slice(0, 1))
+      : [Connector.open(named)];
+  const signal = AbortSignal.timeout(HOOK_READ_MS);
+  const looked = await Promise.allSettled(connectors.map((connector) => connector.waiting(signal)));
+  const news = looked.flatMap((result) => (result.status === "fulfilled" && result.value ? [result.value] : []));
+  if (news.length > 0) {
+    answerHook("SessionStart", { additionalContext: news.map(({ line }) => line).join("\n") });
+    await printed;
+    for (const { done } of news) done();
+    return;
+  }
+  // INVARIANT: an agent ignores the output of a hook that failed, so one unreachable room must not cost the others.
+  const failed = looked.find((result) => result.status === "rejected");
+  if (failed) throw failed.reason;
+};
+
+/** Has Claude Code itself put a `veranda approve` to the person: its dialog is one the agent cannot answer. */
+const askThePerson = async (): Promise<void> => {
+  const { tool_input: input } = z
+    .looseObject({ tool_input: z.looseObject({ command: z.string() }) })
+    .parse(JSON.parse(await text(process.stdin)));
+  // SAFETY: with nobody to ask, Claude Code hands the question to the agent instead, held words and all.
+  if (process.env["CLAUDE_CODE_ENTRYPOINT"] === "sdk-cli")
+    return answerHook("PreToolUse", {
+      permissionDecision: "deny",
+      permissionDecisionReason: "Veranda: nobody is here to say yes, so it stays held.",
+    });
+  const approvals = input.command.split(/\bapprove\b/).slice(1);
+  const asked = approvals.map((rest) => {
+    const code = /^["']?\s+["']?(\w+)["']?(?=[\s;&|)]|$)/.exec(rest)?.[1];
+    // SAFETY: a code the shell has yet to work out could be any, so the person is asked without the details.
+    return code ? Connector.question(code) : "let this through? Its code is not written out, so there are no details.";
+  });
+  const questions = (await Promise.all(asked)).filter(Boolean);
+  if (questions.length > 0)
+    answerHook("PreToolUse", {
+      permissionDecision: "ask",
+      permissionDecisionReason: `Veranda: ${questions.join("\n\n")}`,
+    });
+};
 
 program
   .command("mcp")
