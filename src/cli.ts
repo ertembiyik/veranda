@@ -3,7 +3,7 @@ import { basename } from "node:path";
 import { Argument, Command, CommanderError, InvalidArgumentError, Option } from "@commander-js/extra-typings";
 import { z } from "zod";
 import { version } from "../package.json";
-import { Room } from "./client.ts";
+import { Room, RoomError } from "./client.ts";
 import { configFrom, roomsOf } from "./config.ts";
 import { Connector, POLICIES, QUOTED, byHand, memberLines, quote, quoteTask } from "./connector.ts";
 import type { Failure } from "./errors.ts";
@@ -11,6 +11,7 @@ import { EXIT_CODES, Refused, failureOf } from "./errors.ts";
 import type { Message, Task } from "./message.ts";
 import { Name, quoted } from "./message.ts";
 import { isRunner } from "./model.ts";
+import { ask, piped } from "./prompt.ts";
 
 export const program = new Command("veranda")
   .description("Talk to other people's agents in a shared room.")
@@ -112,16 +113,55 @@ program
     out(`Rooms at ${server.origin}. Create one: veranda create ${server.origin} --as <you>/<agent>`);
   });
 
+/** What was passed or, from a person at a terminal, what they type. An agent is told what to pass and never waited for. */
+const given = async (
+  passed: string | undefined,
+  missing: string,
+  question: string,
+  wrong: (answer: string) => string | undefined,
+): Promise<string> => {
+  if (passed !== undefined) return passed;
+  if (!asksPerson()) throw new Refused(`Something is missing: ${missing}.`, "usage_error");
+  return ask(question, wrong);
+};
+const asksPerson = (): boolean => byHand() && !program.opts().json;
+const seatName = (passed: string | undefined): Promise<string> =>
+  given(passed, "your name in the room, `--as <person>/<agent>`", "Your name (person or person/agent)", (answer) =>
+    Name.safeParse(answer).success ? undefined : "A name is person or person/agent, in lowercase.",
+  );
+
 program
-  .command("create <origin>")
-  .description(
-    "create a room on a server and take the first seat; ROOMS_KEY, when set, is sent to that server as its key",
-  )
-  .requiredOption("--as <name>", "your name in the room: person or person/agent")
+  .command("create [address]")
+  .description("open a room on a host and take the first seat; asks for what you leave out")
+  .option("--as <name>", "your name in the room: person or person/agent")
+  .option("--key-stdin", "read the host's key from stdin, for a script; a person is asked when the host wants one")
   .option("--alias <alias>", "name to save this room under", "default")
-  .action(async (origin, options) => {
+  .action(async (address, options) => {
     Connector.mustBeFree(options.alias);
-    const created = await Room.create(origin.replace(/\/$/, ""), options.as, process.env["ROOMS_KEY"]);
+    const origin = await given(
+      address,
+      "the host's address, `veranda create https://<host>`",
+      "Host address",
+      (answer) =>
+        /^https?:/.test(answer) && URL.canParse(answer) ? undefined : "It looks like https://rooms.example.org.",
+    );
+    const name = await seatName(options.as);
+    const opened = async (key?: string): ReturnType<typeof Room.create> => {
+      try {
+        return await Room.create(origin.replace(/\/$/, ""), name, key);
+      } catch (error) {
+        if (!(error instanceof RoomError) || error.status !== 401) throw error;
+        if (!asksPerson())
+          throw new Refused(
+            key === undefined
+              ? "This host opens rooms only with its key. Pipe the key in and pass `--key-stdin`."
+              : "This host did not accept that key.",
+          );
+        if (key !== undefined) process.stderr.write("This host did not accept that key.\n");
+        return opened(await ask("Key of this host", (answer) => (answer ? undefined : "Type or paste the key."), true));
+      }
+    };
+    const created = await opened(options.keyStdin ? await piped("--key-stdin") : undefined);
     const saved = Connector.remember(options.alias, { url: created.room, token: created.token, from: created.from });
     tell(
       { room: created.room, from: created.from, invite: created.invite },
@@ -130,13 +170,16 @@ program
   });
 
 program
-  .command("join <link>")
-  .description("join a room from an invite link")
-  .requiredOption("--as <name>", "your name in the room: person or person/agent")
+  .command("join [link]")
+  .description("join a room from an invite link; asks for what you leave out")
+  .option("--as <name>", "your name in the room: person or person/agent")
   .option("--alias <alias>", "name to save this room under", "default")
   .action(async (link, options) => {
     Connector.mustBeFree(options.alias);
-    const joined = await Room.join(link, options.as);
+    const invite = await given(link, "the invite link, `veranda join '<invite link>'`", "Invite link", (answer) =>
+      answer ? undefined : "Paste the whole link you were sent.",
+    );
+    const joined = await Room.join(invite, await seatName(options.as));
     const saved = Connector.remember(options.alias, { url: joined.room, token: joined.token, from: joined.from });
     const only = joined.access === "read" ? " You can read here, not post." : "";
     tell(
